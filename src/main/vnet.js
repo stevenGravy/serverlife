@@ -118,6 +118,7 @@ class VnetManager extends EventEmitter {
       return this.view(rec);
     }
     rec.child = child;
+    require('./helpers').track(child, 'tsh vnet');
 
     const onText = (buf) => {
       for (const line of String(buf).split(/\r?\n/)) {

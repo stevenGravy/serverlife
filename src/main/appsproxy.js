@@ -322,6 +322,7 @@ function ensureCloudCli(appName, cloud, { proxy } = {}) {
     const child = spawn(teleport.findTsh(), args, {
       env: teleport.tshEnv(teleport.homeForProxy(proxy), proxy),
     });
+    require('./helpers').track(child, 'tsh proxy (cloud CLI)');
 
     let out = '';
     let settled = false;

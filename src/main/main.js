@@ -4276,6 +4276,17 @@ function wireEvents() {
 }
 
 app.whenReady().then(async () => {
+  /*
+   * Tunnels and watchers a ServerLife that is no longer running left behind
+   * — killed, crashed, a test instance stopped hard — stopped before this
+   * one starts its own (helpers.js). Left running, they kept renewing
+   * certificates and asked tsh to log in again whenever they could not.
+   */
+  try {
+    const stopped = require('./helpers').reapOrphans();
+    // eslint-disable-next-line no-console
+    if (stopped.length) console.log(`[helpers] stopped ${stopped.length} left behind: ${stopped.map((e) => e.label || e.cmd).join(', ')}`);
+  } catch { /* never in the way of starting */ }
   store = new Store(app.getPath('userData'));
   await store.load();
   if (store.settings.tshPath) teleport.setTshPath(store.settings.tshPath);
@@ -4402,6 +4413,9 @@ async function cleanupAndExit() {
     devices?.closeAll();
     vnc?.releaseAll();
     awsproxy.stopAll();
+    // The app and cloud-CLI tunnels (tsh proxy app / azure / gcloud) — missing
+    // here, they outlived every quit and went on renewing certificates.
+    appsproxy.stopAll();
     dbproxy.stopAll();
     dbagent.stopAll();
     kubeproxy.stopAll();

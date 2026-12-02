@@ -65,6 +65,7 @@ function start(id, { kubeClusterName, proxy, home, teleportCluster } = {}) {
     const child = spawn(teleport.findTsh(), args, {
       env: teleport.tshEnv(home || teleport.homeForProxy(proxy), proxy),
     });
+    require('./helpers').track(child, 'tsh proxy kube');
 
     let out = '';
     let settled = false;

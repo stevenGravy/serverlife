@@ -46,6 +46,7 @@ function start({ id, spec = {}, resource, name, namespace, localPort, remotePort
 
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { env });
+    require('./helpers').track(child, 'kubectl port-forward');
 
     let out = '';
     let settled = false;

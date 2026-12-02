@@ -60,6 +60,7 @@ function start({ id, spec = {}, kind, namespaced = true, namespace, selector } =
   const args = [...baseArgs, 'get', kind, ...scope, ...sel, '-o', 'yaml', '--watch'];
 
   const child = spawn(bin, args, { env });
+  require('./helpers').track(child, 'kubectl watch');
   // `idle` boxes the pending flush timer so stop() (below, no access to
   // this closure) can cancel it too — otherwise a watch stopped right in
   // that 300ms window could still deliver one last event afterward.

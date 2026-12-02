@@ -43,6 +43,7 @@ function ensure(appName, { proxy } = {}) {
       // The app lives in whichever tsh home holds this proxy's profile.
       env: teleport.tshEnv(teleport.homeForProxy(proxy), proxy),
     });
+    require('./helpers').track(child, 'tsh proxy aws');
 
     let out = '';
     let settled = false;

@@ -55,6 +55,7 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
     const child = spawn(teleport.findTsh(), args, {
       env: teleport.tshEnv(teleport.homeForProxy(proxy), proxy),
     });
+    require('./helpers').track(child, 'tsh proxy db');
 
     let out = '';
     let settled = false;

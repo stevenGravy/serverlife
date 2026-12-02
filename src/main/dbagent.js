@@ -90,6 +90,7 @@ function start({ configPath, configYaml } = {}) {
 
   return new Promise((resolve) => {
     const child = spawn(teleport.findTeleport(), ['start', '-c', configPath]);
+    require('./helpers').track(child, 'teleport db agent');
 
     let out = '';
     let settled = false;

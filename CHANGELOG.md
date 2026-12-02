@@ -11,6 +11,25 @@ tagged `v<version>`.
 
 ---
 
+## [0.42.3] — 2026-12-01
+
+No more tunnels left running after ServerLife has gone — the ones that kept
+asking tsh to log in again.
+
+### Fixed
+
+- **App and cloud-CLI tunnels outlived ServerLife.** `tsh proxy app`,
+  `azure`, `gcloud` and `aws` tunnels started for Application Access were
+  never stopped on quit, and any tunnel survived a ServerLife that was
+  killed rather than quit. Left running, they renewed certificates on their
+  own and asked tsh to log in again whenever they could not — for days. Now
+  every one is stopped on quit, and each long-running helper (tunnels, the
+  database agent, VNet, kubectl port-forwards and watches) is written down,
+  so the next ServerLife to start stops any a vanished one left behind —
+  checking first that the process is still the one it started.
+
+---
+
 ## [0.42.2] — 2026-11-27
 
 Cluster shells that stay on their own cluster, open beside or below, and

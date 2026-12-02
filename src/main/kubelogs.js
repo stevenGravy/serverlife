@@ -31,6 +31,7 @@ function start({ id, spec = {}, podName, selector, namespace, containerName, all
   });
 
   const child = spawn(bin, args, { env });
+  require('./helpers').track(child, 'kubectl logs');
   running.set(id, { child });
 
   const pipe = (stream) => {
