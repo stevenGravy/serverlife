@@ -80,21 +80,46 @@ let activeKinds = new Set(['ssh', 'kube']);
  */
 let tunnelStatus = { proxy: [], exported: [] };
 let tunnelPollTimer = null;
+let tunnelDrawnAt = 0;
+
+/*
+ * The sidebar is not the only place database rows are drawn: a hosts pane
+ * pointed at a Teleport cluster lists that cluster's databases too, with
+ * the same dbRow() and so the same "tunnel open" tag. hostspane.js
+ * registers a check here, asked on every tick, so the poll keeps running
+ * while either view shows databases and stops once neither does.
+ */
+let paneWantsDbTunnels = () => false;
+export function setPaneDbInterest(check) {
+  paneWantsDbTunnels = typeof check === 'function' ? check : () => !!check;
+}
+function dbTunnelsWanted() {
+  return activeKinds.has('db') || paneWantsDbTunnels();
+}
 
 async function refreshTunnelStatus() {
+  const before = JSON.stringify(tunnelStatus);
   try {
     const [proxy, exported] = await Promise.all([window.api.db.proxyStatus(), window.api.db.exportStatus()]);
     tunnelStatus = { proxy, exported };
   } catch { /* transient — next poll tries again */ }
+  // Redraw only when something actually opened or closed — or once a
+  // minute, so a "tunnel open (3m)" tag's age still moves. Every five
+  // seconds otherwise rebuilt the whole sidebar (and any hosts pane), which
+  // costs a large inventory real time and snatches focus from a filter box
+  // mid-word.
+  if (JSON.stringify(tunnelStatus) === before && Date.now() - tunnelDrawnAt < 60000) return;
+  tunnelDrawnAt = Date.now();
   if (activeKinds.has('db')) renderSidebar();
+  if (paneWantsDbTunnels()) import('./hostspane.js').then((m) => m.refreshHostsPanes?.()).catch(() => {});
 }
 
-function ensureTunnelPolling() {
-  if (!activeKinds.has('db')) return;
+export function ensureTunnelPolling() {
+  if (!dbTunnelsWanted()) return;
   refreshTunnelStatus();
   if (tunnelPollTimer) return;
   tunnelPollTimer = setInterval(() => {
-    if (!activeKinds.has('db')) { clearInterval(tunnelPollTimer); tunnelPollTimer = null; return; }
+    if (!dbTunnelsWanted()) { clearInterval(tunnelPollTimer); tunnelPollTimer = null; return; }
     refreshTunnelStatus();
   }, 5000);
 }
@@ -1123,6 +1148,72 @@ async function setTmuxEverywhere(value) {
   status(value
     ? 'New sessions open in tmux everywhere — hosts and clusters can still say otherwise'
     : 'New sessions are plain again');
+}
+
+/* ------------------------------------------------------------------ */
+/* My shell on servers — shellstyle.js (main) does the work; this is   */
+/* which hosts get it. The same three levels as tmux: the host, its    */
+/* cluster (or every ssh_config host), everywhere — the nearest wins.  */
+/* ------------------------------------------------------------------ */
+
+function shellStyleState(host) {
+  const s = state.settings;
+  const hk = hostPrefKey(host);
+  const perHost = s.shellStyleHosts || {};
+  if (hk && hk in perHost) return { on: !!perHost[hk], from: 'host' };
+  const ck = clusterPrefKey(host);
+  const perCluster = s.shellStyleClusters || {};
+  if (ck && ck in perCluster) return { on: !!perCluster[ck], from: 'cluster' };
+  return { on: s.shellStyle?.enabled === true, from: 'default' };
+}
+
+/**
+ * What a new session on this host is started with: null for the server's own
+ * plain shell, or what the bootstrap needs to know about the host — its
+ * colour, so the prompt names it in the colour the host list does.
+ */
+export function shellStyleFor(host) {
+  if (!host || !shellStyleState(host).on) return null;
+  return { colour: (state.settings.hostColors || {})[hostPrefKey(host)] || '' };
+}
+
+async function setShellStyleFor(kind, host, value) {
+  const field = kind === 'host' ? 'shellStyleHosts' : 'shellStyleClusters';
+  const key = kind === 'host' ? hostPrefKey(host) : clusterPrefKey(host);
+  const map = { ...(state.settings[field] || {}) };
+  if (value === null) delete map[key]; else map[key] = !!value;
+  state.settings = await window.api.settings.set({ [field]: map });
+  const st = shellStyleState(host);
+  status(`${host.name || host.alias}: ${st.on ? 'your shell style' : 'the server’s own shell'} from the next session`);
+}
+
+function shellStyleMenu(host) {
+  const st = shellStyleState(host);
+  const ck = clusterPrefKey(host);
+  const perCluster = state.settings.shellStyleClusters || {};
+  const clusterSet = ck && ck in perCluster ? !!perCluster[ck] : null;
+  const everywhere = state.settings.shellStyle?.enabled === true;
+  return {
+    label: `Shell style: ${st.on ? 'mine' : 'the server’s'}${st.from === 'host' ? '' : ` (from the ${st.from})`}`,
+    icon: '✨',
+    title: 'Your prompt, theme, plugins and aliases in sessions on this host — sent with the session, nothing installed',
+    submenu: [
+      { heading: true, label: 'This host' },
+      { label: 'Mine', key: st.from === 'host' && st.on ? '✓' : '', onClick: () => setShellStyleFor('host', host, true) },
+      { label: 'The server’s own', key: st.from === 'host' && !st.on ? '✓' : '', onClick: () => setShellStyleFor('host', host, false) },
+      { label: 'Follow the setting below', key: st.from !== 'host' ? '✓' : '', onClick: () => setShellStyleFor('host', host, null) },
+      { sep: true },
+      { heading: true, label: ck === 'ssh' ? 'Every ssh_config host' : `Every host on ${ck}` },
+      { label: 'Mine', key: clusterSet === true ? '✓' : '', onClick: () => setShellStyleFor('cluster', host, true) },
+      { label: 'The server’s own', key: clusterSet === false ? '✓' : '', onClick: () => setShellStyleFor('cluster', host, false) },
+      { label: `Follow the global setting (${everywhere ? 'mine' : 'the server’s'})`, key: clusterSet === null ? '✓' : '', onClick: () => setShellStyleFor('cluster', host, null) },
+      { sep: true },
+      {
+        label: 'Customise my shell style…', icon: '⚙',
+        onClick: () => import('./shellstyle.js').then((m) => m.openShellStyleDialog()),
+      },
+    ],
+  };
 }
 
 /** The menu for all of that, on one host. */
@@ -2383,7 +2474,7 @@ function openGroupMenu(x, y, key, title, profile) {
    * moment they were created.
    */
   const folderKey = profile || isSshGroup ? key : '';
-  contextMenu(x, y, [
+  contextMenu(x, y, sectionedGroupMenu([
     { heading: true, label: title },
     profile ? {
       label: (() => {
@@ -2693,7 +2784,97 @@ function openGroupMenu(x, y, key, title, profile) {
       disabled: !(state.settings.hostGroupOrder || []).length,
       onClick: () => saveGroupOrder([]),
     },
+  ].filter(Boolean), { profile, isSshGroup }));
+}
+
+/*
+ * The cluster (or ssh_config) heading's menu, in named sections — the same
+ * treatment as the host menu (sectionedHostMenu): thirty-odd rows in eight
+ * unlabelled groups become a title and a handful of headed sections, and
+ * the four Move rows and Reset order fold into one "Move this group" row.
+ */
+const GROUP_MENU_SECTIONS = [
+  ['cluster', /^refresh this cluster/i],
+  ['cluster', /^status \(tsh status\)/i],
+  ['cluster', /^(active profile|make this the active profile)/i],
+  ['cluster', /^open in web ui/i],
+  ['cluster', /^go to grafana/i],
+  ['cluster', /^copy login cmd/i],
+  ['cluster', /^tsh environment/i],
+  ['cluster', /^log ?in\b/i],
+  ['cluster', /^log ?out\b/i],
+  ['ssh', /^new host in this config/i],
+  ['ssh', /^edit this ssh config/i],
+  ['ssh', /^re-read the config files/i],
+  ['ssh', /^ssh config files/i],
+  ['access', /^access requests/i],
+  ['access', /^(monitor requestable|requestable monitor)/i],
+  ['access', /^(show requestable nodes|hide requestable nodes)/i],
+  ['access', /^active sessions/i],
+  ['beams', /^start a beam/i],
+  ['beams', /^refresh the beam list/i],
+  ['beams', /^(hide|show) beams for/i],
+  ['beams', /^(stop marking this as a beams cluster|beams: listed|mark this as a beams cluster)/i],
+  ['list', /^open this list in a pane/i],
+  ['list', /^folders/i],
+  ['list', /^starred hosts/i],
+  ['list', /^reset the host order/i],
+  ['order', /^move (up|down|to top|to bottom)$/i],
+  ['order', /^reset order$/i],
+  ['tools', /^(start vnet|stop vnet|stopping vnet|vnet output)/i],
+  ['tools', /^cloud sessions/i],
+  ['tools', /^decode/i],
+  ['tools', /^add to ~\/\.ssh\/config/i],
+  ['settings', /^agent forwarding/i],
+  ['settings', /^opens with the file browser/i],
+  ['settings', /^(icon:|give the cluster an icon)/i],
+  ['settings', /^(cluster colour|give the cluster a colour)/i],
+];
+
+/**
+ * Sort a built menu's rows into sections by their labels, each section in
+ * its rules' order. Separators and headings are dropped — the sections
+ * replace them — and anything no rule names is kept under 'more'.
+ */
+function bucketMenuItems(items, rules) {
+  const buckets = new Map();
+  for (const it of items) {
+    if (!it || it.sep || it.heading) continue;
+    const label = String(it.label || '').replace(/^[^A-Za-z]+/, '');
+    const rank = rules.findIndex(([, re]) => re.test(label));
+    const k = rank < 0 ? 'more' : rules[rank][0];
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push({ it, rank });
+  }
+  for (const [k, list] of buckets) buckets.set(k, list.sort((a, b) => a.rank - b.rank).map((x) => x.it));
+  return buckets;
+}
+
+function sectionedGroupMenu(items, { profile, isSshGroup } = {}) {
+  const title = items.find((i) => i?.heading);
+  const b = bucketMenuItems(items, GROUP_MENU_SECTIONS);
+  const out = title ? [title] : [];
+  const section = (name, rows) => { if (rows?.length) out.push({ heading: true, label: name }, ...rows); };
+  section(isSshGroup ? 'SSH config' : 'Cluster', [...(b.get('cluster') || []), ...(b.get('ssh') || [])]);
+  section('Access', b.get('access'));
+  section('Beams', b.get('beams'));
+  const order = b.get('order') || [];
+  section(profile || isSshGroup ? 'This list' : 'This group', [
+    ...(b.get('list') || []),
+    order.length ? {
+      label: 'Move this group', icon: '\u2725',
+      title: 'Where this group sits among the others — or drag its heading',
+      submenu: order,
+    } : null,
   ].filter(Boolean));
+  section('Tools', b.get('tools'));
+  section('Settings', b.get('settings')?.length ? [{
+    label: profile ? 'This cluster' : 'These hosts', icon: '\u2699',
+    title: 'Agent forwarding and the file browser for everything here, and how the heading looks',
+    submenu: b.get('settings'),
+  }] : null);
+  section('More', b.get('more'));
+  return out;
 }
 
 let dragKey = null;
@@ -4678,6 +4859,7 @@ async function onHostContextMenu(e, host, ctx = {}) {
     },
     openFilesMenu(host),
     tmuxMenu(host),
+    shellStyleMenu(host),
     folderMenuFor(host, ctx),
     { sep: true },
     /*
@@ -4931,7 +5113,91 @@ async function onHostContextMenu(e, host, ctx = {}) {
       },
     },
   ];
-  contextMenu(e.clientX, e.clientY, items);
+  contextMenu(e.clientX, e.clientY, sectionedHostMenu(items, host));
+}
+
+/*
+ * The host menu, in named sections.
+ *
+ * Built above as one list in the order features arrived, it had grown to
+ * thirty-odd rows in nine unlabelled groups — taller than a laptop window —
+ * with actions, this host's own settings and switches for the whole list
+ * side by side. Sorting the finished items, by what their labels say, keeps
+ * every item's own conditions and handlers exactly as they are and only
+ * decides where each one sits:
+ *
+ *   Open        the ways to get a session
+ *   Tools       one-off things to do with this host
+ *   Teleport    what the cluster knows about it
+ *   Organise    starring, folders, selection, watching, hiding
+ *   Settings    two submenus: this host's own, and the host list's view
+ *   Config      profiles, ssh_config and keys — the ones that remove last
+ *
+ * Anything not recognised lands in "More" rather than vanishing, so an item
+ * added later still shows up while it waits to be given a section.
+ */
+const HOST_MENU_SECTIONS = [
+  // One rule per row, in the order rows appear within their section.
+  // Settings first: "Open in tmux: when asked" is a setting, "Open in tmux…" an action.
+  ['settings', /^(preferred username|log ?in as|login:)/i],
+  ['settings', /^startup command/i],
+  ['settings', /^opens with the file browser/i],
+  ['settings', /^open in tmux:/i],
+  ['settings', /^shell style:/i],
+  ['settings', /^(remember as an mfa server|forget that this needs mfa)/i],
+  ['settings', /^ssh options/i],
+  ['settings', /^agent forwarding/i],
+  ['view', /^(show tags in the list|stop showing tags)/i],
+  ['view', /^(show last heartbeats|stop showing last heartbeats)/i],
+  ['view', /^quiet nodes/i],
+  ['view', /^(show hidden hosts|stop showing hidden hosts)/i],
+  ['open', /^(open session|open without tmux|open in tmux|open beside current|open below current|open with mfa)/i],
+  ['open', /^other ways to open/i],
+  ['tools', /^run a command/i],
+  ['tools', /^port forward/i],
+  ['tools', /^latency to/i],
+  ['tools', /^server profile/i],
+  ['tools', /^copy ssh command/i],
+  ['tools', /^ask the ai/i],
+  ['teleport', /^(tags \(|active sessions on|recorded sessions for)/i],
+  ['organise', /^(mark this host|folders)/i],
+  ['organise', /^(select for multi-exec|unselect for multi-exec|open multi-exec on)/i],
+  ['organise', /^(tell me if this host|stop watching for)/i],
+  ['organise', /^(hide from list|show in list)$/i],
+  ['config', /^save as profile/i],
+  ['config', /^(edit its ssh config|new host in this config)/i],
+  ['config', /^install teleport/i],
+  ['config', /^forget host key/i],
+  ['config', /^(remove from|delete or comment out)/i],
+];
+
+function sectionedHostMenu(items, host) {
+  const buckets = bucketMenuItems(items, HOST_MENU_SECTIONS);
+  const config = buckets.get('config') || [];
+
+  const out = [];
+  const section = (title, rows) => { if (rows?.length) out.push({ heading: true, label: title }, ...rows); };
+  section('Open', buckets.get('open'));
+  section('Tools', buckets.get('tools'));
+  if (host.type === 'teleport') section('Teleport', buckets.get('teleport'));
+  section('Organise', buckets.get('organise'));
+  const settingRows = [
+    buckets.get('settings')?.length ? {
+      label: 'This host', icon: '⚙',
+      title: 'How this host connects: account, startup command, file browser, tmux, MFA, ssh options',
+      submenu: buckets.get('settings'),
+    } : null,
+    buckets.get('view')?.length ? {
+      label: 'The host list', icon: '☰',
+      title: 'What every row in the list shows: tags, heartbeats, quiet nodes, hidden hosts',
+      submenu: buckets.get('view'),
+    } : null,
+  ].filter(Boolean);
+  section('Settings', settingRows);
+  section(host.type === 'ssh' ? 'SSH config' : 'Config', config);
+  // Teleport rows on a host that is not a Teleport node, and anything new.
+  section('More', [...(host.type === 'teleport' ? [] : buckets.get('teleport') || []), ...(buckets.get('more') || [])]);
+  return out;
 }
 
 function profileFromHost(host) {
@@ -5641,11 +5907,11 @@ function applyGroupOrder(panel) {
 const appsCache = new Map();   // proxy -> { apps, error }
 const appsLoading = new Set();
 
-function appsFor(profile) {
+export function appsFor(profile) {
   return appsCache.get(profile.proxy) || null;
 }
 
-function refreshAppsFor(profile) {
+export function refreshAppsFor(profile) {
   if (!profile?.proxy || appsLoading.has(profile.proxy)) return;
   appsLoading.add(profile.proxy);
   window.api.apps.list({ proxy: profile.proxy }).then((apps) => {
@@ -5655,6 +5921,7 @@ function refreshAppsFor(profile) {
   }).finally(() => {
     appsLoading.delete(profile.proxy);
     if (activeKinds.has('apps')) renderSidebar();
+    import('./hostspane.js').then((m) => m.refreshHostsPanes?.()).catch(() => {});
   });
 }
 
@@ -5698,6 +5965,7 @@ export function refreshAppsLoginStatuses(profile, names, { force = false } = {})
     loginLoading.delete(key);
     if (activeKinds.has('apps')) renderSidebar();
     import('./appspane.js').then((m) => m.refreshAppsPanes()).catch(() => {});
+    import('./hostspane.js').then((m) => m.refreshHostsPanes?.()).catch(() => {});
   });
 }
 
@@ -6171,18 +6439,48 @@ function appMenuItems(app, profile) {
     ];
   }
   if (app.transport === 'mcp') {
-    // Teleport's own relayed MCP protocol, not a web app: no browser launch,
-    // no plain curl. Login is the one action every app kind shares — using
-    // the server itself needs an MCP client (Claude, an agent) pointed at
-    // it, which is not something this row can do on its own yet.
+    /*
+     * Teleport's own relayed MCP protocol, not a web app: no browser launch,
+     * no plain curl. What it is for is an MCP client — so the first thing
+     * here hands it to the assistants ServerLife starts, the way `tsh mcp
+     * config` hands it to Claude Desktop or Cursor; the config itself can be
+     * copied for any other client. A server behind its own OAuth (tsh 18.11+)
+     * is signed into with `tsh mcp login`, in a tab, since it opens a browser.
+     */
+    const given = isAiMcpApp(app, profile);
     return [
       {
-        label: 'Log in',
-        title: 'tsh apps login — needed before an MCP client can use this server',
-        onClick: () => window.api.apps.login(app.name, { proxy: profile.proxy })
-          .then(() => { status(`Logged in to ${app.name}`); refreshAppsLoginStatuses(profile, [app.name], { force: true }); openAppsPaneFor(profile, app.name); })
-          .catch((e) => toast(e.message, 'error')),
+        label: given ? 'Stop giving it to my AI assistants' : 'Use in my AI assistants',
+        icon: '\u2726',
+        title: given
+          ? 'Every assistant ServerLife starts gets this MCP server — click to stop'
+          : 'Give this MCP server to every assistant ServerLife starts (Claude Code, Codex, Copilot, OpenCode…), beside ServerLife\u2019s own',
+        onClick: () => toggleAiMcpApp(app, profile),
       },
+      {
+        label: 'Copy client config (JSON)',
+        title: 'The mcpServers entry `tsh mcp config` writes — for Claude Desktop, Cursor, VS Code or any MCP client',
+        onClick: () => copyMcpConfig(app, profile),
+      },
+      /*
+       * No "Log in": `tsh apps login` refuses MCP apps ("MCP applications are
+       * not supported"), and a stdio server needs none — `tsh mcp connect`
+       * authenticates with your Teleport identity. Only an HTTP server can
+       * have an OAuth of its own to sign into.
+       */
+      ...(app.mcpTransport === 'http' ? [{ sep: true }, {
+        label: 'Sign in to its OAuth…',
+        icon: '\u21E5',
+        title: 'tsh mcp login — for an MCP server that asks for its own OAuth sign-in; opens a browser',
+        onClick: () => mcpOAuthLogin(app, profile),
+      },
+      {
+        label: 'Sign out of its OAuth',
+        title: 'tsh mcp logout — removes the OAuth credentials tsh stored for this server',
+        onClick: () => window.api.apps.mcpLogout(app.name, { proxy: profile.proxy, home: profile.homeDir || null })
+          .then((r) => (r.ok ? status(`Signed out of ${app.name}`) : toast(r.output || 'tsh mcp logout failed', 'error')))
+          .catch((e) => toast(e.message, 'error')),
+      }] : []),
     ];
   }
   return [
@@ -6204,6 +6502,44 @@ function appMenuItems(app, profile) {
   ];
 }
 
+/*
+ * MCP apps given to the AI assistants — settings.aiMcpApps, read by main.js
+ * when it starts one (teleportMcpServers), keyed by cluster and home so the
+ * same app name on two clusters stays two choices.
+ */
+const sameMcpApp = (a, app, profile) => a?.name === app.name && a.proxy === profile.proxy
+  && (a.home || null) === (profile.homeDir || null);
+export function isAiMcpApp(app, profile) {
+  return (state.settings.aiMcpApps || []).some((a) => sameMcpApp(a, app, profile));
+}
+async function toggleAiMcpApp(app, profile) {
+  const was = isAiMcpApp(app, profile);
+  const list = (state.settings.aiMcpApps || []).filter((a) => !sameMcpApp(a, app, profile));
+  if (!was) list.push({ name: app.name, proxy: profile.proxy, home: profile.homeDir || null, cluster: profile.cluster || '' });
+  state.settings = await window.api.settings.set({ aiMcpApps: list });
+  status(was
+    ? `${app.name}: no longer given to assistants`
+    : `${app.name}: given to every assistant ServerLife starts from now on — open one from the ✦ panel`);
+  renderSidebar();
+  import('./appspane.js').then((m) => m.refreshAppsPanes()).catch(() => {});
+  import('./hostspane.js').then((m) => m.refreshHostsPanes?.()).catch(() => {});
+}
+async function copyMcpConfig(app, profile) {
+  try {
+    const r = await window.api.apps.mcpConfig(app.name, { proxy: profile.proxy, home: profile.homeDir || null });
+    if (!Object.keys(r.servers || {}).length) return toast(r.errors?.[0]?.error || `tsh mcp config gave nothing for ${app.name}`, 'error');
+    window.api.clipboard.write(JSON.stringify({ mcpServers: r.servers }, null, 2));
+    status(`Copied the MCP client config for ${app.name}`);
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function mcpOAuthLogin(app, profile) {
+  try {
+    const a = await window.api.apps.mcpLoginArgs(app.name, { proxy: profile.proxy, home: profile.homeDir || null });
+    const { openLocalShell } = await import('./sessions.js');
+    await openLocalShell(undefined, { command: a.command, args: a.args, teleportHome: a.teleportHome, title: `MCP sign-in · ${app.name}` });
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 /** The kind badge beside an app's name — cloud apps already name their own cloud. */
 // The same brand colours kubeprovider.js's PROVIDERS already uses for
 // EKS/GKE/AKS badges — one set of cloud colours for the whole app, not a
@@ -6214,7 +6550,17 @@ function appKindTag(app) {
   if (app.cloud) {
     return el('span', { class: 'kprov', style: `--kprov:${CLOUD_COLOR[app.cloud] || 'var(--accent)'}`, text: app.cloud });
   }
-  if (app.transport === 'mcp') return el('span', { class: 'tag', title: 'Teleport’s relayed MCP protocol, not a web app', text: 'MCP' });
+  if (app.transport === 'mcp') {
+    const how = app.mcpTransport === 'stdio' ? 'stdio' : app.mcpTransport === 'http' ? 'HTTP' : '';
+    return el('span', {
+      class: 'tag',
+      title: app.mcpTransport === 'stdio'
+        ? 'An MCP server Teleport runs for you (stdio) — no login needed, your Teleport identity is enough'
+        : app.mcpTransport === 'http' ? 'An MCP server over streamable HTTP — it may have its own OAuth sign-in'
+        : 'Teleport’s relayed MCP protocol, not a web app',
+      text: how ? `MCP · ${how}` : 'MCP',
+    });
+  }
   if (app.transport === 'tcp') return el('span', { class: 'tag', title: 'A TCP app — reached through VNet, not a browser', text: 'TCP' });
   return null;
 }
@@ -6229,12 +6575,15 @@ export function appRow(app, profile, opts = {}) {
     appKindTag(app));
 
   const row = el('div', { class: 'sb-item apps-row' + (expanded ? ' has-tags' : '') + (opts.focused ? ' focused' : '') }, line);
+  if (app.transport === 'mcp' && isAiMcpApp(app, profile)) {
+    line.append(el('span', { class: 'tag live', title: 'Given to every assistant ServerLife starts', text: '✦ AI' }));
+  }
 
   // Whether `tsh apps login` has actually been run for this one — read off
   // its certificate (see appsproxy.js's loginStatuses), not asked fresh per
   // row: the cache is filled in bulk once per render by whoever drew this
   // row's list (appsGroup/appspane.js), so this is a synchronous read.
-  if (app.transport !== 'tcp') {
+  if (app.transport !== 'tcp' && app.transport !== 'mcp') {
     const s = loginStatusFor(app, profile);
     if (s) {
       line.append(el('span', {
@@ -6647,7 +6996,7 @@ function appsGroup(profile, key, info) {
     return group('Apps', 0, key, [el('div', { class: 'sb-empty', text: info.error })], null, profile);
   }
   const apps = info?.apps || [];
-  if (apps.length) refreshAppsLoginStatuses(profile, apps.filter((a) => a.transport !== 'tcp').map((a) => a.name));
+  if (apps.length) refreshAppsLoginStatuses(profile, apps.filter((a) => a.transport !== 'tcp' && a.transport !== 'mcp').map((a) => a.name));
   const rows = apps.map((a) => appRow(a, profile));
   const hasCloudApps = apps.some((a) => a.transport === 'cloud');
   const extra = el('span', { class: 'apps-head-extra' },
@@ -6682,11 +7031,11 @@ function appsGroup(profile, key, info) {
 const dbCache = new Map();   // proxy -> { dbs, error }
 const dbLoading = new Set();
 
-function dbFor(profile) {
+export function dbFor(profile) {
   return dbCache.get(profile.proxy) || null;
 }
 
-function refreshDbFor(profile) {
+export function refreshDbFor(profile) {
   if (!profile?.proxy || dbLoading.has(profile.proxy)) return;
   dbLoading.add(profile.proxy);
   window.api.db.list({ proxy: profile.proxy }).then((dbs) => {
@@ -6696,6 +7045,7 @@ function refreshDbFor(profile) {
   }).finally(() => {
     dbLoading.delete(profile.proxy);
     if (activeKinds.has('db')) renderSidebar();
+    import('./hostspane.js').then((m) => m.refreshHostsPanes?.()).catch(() => {});
   });
 }
 
@@ -6742,7 +7092,7 @@ function saveDbField(key, field, value) {
   window.api.settings.set({ dbUserChoices }).catch(() => {});
 }
 
-function dbRow(d, profile) {
+export function dbRow(d, profile) {
   const line = el('div', { class: 'sb-line' },
     el('span', { class: 'gico', text: (d.protocol || 'db').slice(0, 2).toUpperCase() }),
     el('span', { class: 'sb-item-label', text: d.name }),

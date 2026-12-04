@@ -116,6 +116,8 @@ contextBridge.exposeInMainWorld('api', {
     save: (host, opts) => call('sshopts:save', host, opts),
   },
   ai: {
+    // A server or pod file, copied into the assistant's folder for it to read (main.js's ai:attach).
+    attach: (opts) => call('ai:attach', opts),
     clients: (opts) => call('ai:clients', opts),
     launch: (id, opts) => call('ai:launch', id, opts),
     registerCommand: (id) => call('ai:registerCommand', id),
@@ -147,6 +149,9 @@ contextBridge.exposeInMainWorld('api', {
   apps: {
     list: (opts) => call('apps:list', opts),
     login: (app, opts) => call('apps:login', app, opts),
+    mcpConfig: (name, opts) => call('apps:mcpConfig', name, opts),
+    mcpLoginArgs: (name, opts) => call('apps:mcpLoginArgs', name, opts),
+    mcpLogout: (name, opts) => call('apps:mcpLogout', name, opts),
     logout: (app, opts) => call('apps:logout', app, opts),
     launch: (app, opts) => call('apps:launch', app, opts),
     awsRoles: (appName, opts) => call('apps:awsRoles', appName, opts),
@@ -429,6 +434,7 @@ contextBridge.exposeInMainWorld('api', {
     rolesForResources: (requests, ids) => call('teleport:rolesForResources', requests, ids),
     requestKinds: () => call('teleport:requestKinds'),
     requestPreview: (opts) => call('teleport:requestPreview', opts),
+    requestCaps: () => call('teleport:requestCaps'),
     webapiPing: (opts) => call('teleport:webapiPing', opts),
     statusText: (opts) => call('teleport:statusText', opts),
     activeSessions: (opts) => call('teleport:activeSessions', opts),
@@ -503,6 +509,12 @@ contextBridge.exposeInMainWorld('api', {
     onUpdate: (h) => on('forward:update', h),
   },
 
+  shellStyle: {
+    detect: () => call('shellstyle:detect'),
+    importAliases: (opts) => call('shellstyle:importAliases', opts),
+    preview: (cfg, ctx) => call('shellstyle:preview', cfg, ctx),
+    prompts: () => call('shellstyle:prompts'),
+  },
   term: {
     open: (connId, opts) => call('term:open', connId, opts),
     write: (connId, id, data) => call('term:write', connId, id, data),
@@ -728,6 +740,8 @@ contextBridge.exposeInMainWorld('api', {
     cancelSearch: () => call('recordings:cancelSearch'),
     text: (sid, opts) => call('recordings:text', sid, opts),
     saveTranscript: (sid, opts) => call('recordings:saveTranscript', sid, opts),
+    videoInfo: () => call('recordings:videoInfo'),
+    exportVideo: (sid, opts) => call('recordings:exportVideo', sid, opts),
     chooseSaveDir: () => call('recordings:chooseSaveDir'),
     onSearchProgress: (h) => on('recordings:searchProgress', h),
     // Sessions flagged to come back to, with their notes.

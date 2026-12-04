@@ -128,6 +128,14 @@ async function listApps({ proxy, home } = {}) {
       // cloud://) and plain https/http apps both drive the Log in / Launch
       // in Web UI pair; tcp:// is the VNet case.
       transport: a.sub_kind === 'mcp' ? 'mcp' : spec.cloud ? 'cloud' : (scheme === 'tcp' ? 'tcp' : 'http'),
+      // How an MCP app is reached: stdio (mcp+stdio://, a command Teleport
+      // runs) needs nothing but your Teleport identity; HTTP (mcp+http(s)://,
+      // streamable HTTP) can sit behind its own OAuth, which `tsh mcp login`
+      // signs into. `tsh apps login` refuses MCP apps of either kind.
+      mcpTransport: a.sub_kind !== 'mcp' ? null
+        : /^mcp\+stdio$/i.test(scheme) ? 'stdio'
+        : /^mcp\+(sse\+)?https?$/i.test(scheme) ? 'http'
+        : (scheme || 'unknown'),
     };
   });
 }

@@ -245,7 +245,7 @@ async function render(pane) {
   if (!live.has(pane.id) || live.get(pane.id) !== view || !pane.appsHost) return;
 
   if (view.apps.length) {
-    sidebar.refreshAppsLoginStatuses(profile, view.apps.filter((a) => a.transport !== 'tcp').map((a) => a.name));
+    sidebar.refreshAppsLoginStatuses(profile, view.apps.filter((a) => a.transport !== 'tcp' && a.transport !== 'mcp').map((a) => a.name));
   }
   renderList(pane, view, sidebar);
 }

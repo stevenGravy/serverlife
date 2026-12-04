@@ -32,6 +32,7 @@ const { MultiExec } = require('./multiexec');
 const { Store, hostPrefKey, clusterPrefKey } = require('./store');
 const teleport = require('./teleport');
 const livesessions = require('./livesessions');
+const shellstyle = require('./shellstyle');
 const localhost = require('./localhost');
 const sshoptions = require('./sshoptions');
 const aiclients = require('./aiclients');
@@ -427,6 +428,7 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Command Snippets…', accelerator: 'CmdOrCtrl+Shift+C', click: () => sendFocused('menu', 'snippets') },
         { label: 'SSH Keys…', accelerator: 'CmdOrCtrl+Shift+K', click: () => sendFocused('menu', 'keys') },
+        { label: 'My Shell on Servers…', click: () => sendFocused('menu', 'shell-style') },
         { label: 'Network and Certificate Tools…', accelerator: 'CmdOrCtrl+Shift+T', click: () => sendFocused('menu', 'nettools') },
         { label: 'S3 Buckets…', click: () => sendFocused('menu', 's3') },
         { label: 'Run Macro…', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendFocused('menu', 'run-macro') },
@@ -1647,6 +1649,17 @@ function registerIpc() {
   /* --- Application Access: every Teleport app, not just AWS --- */
   handle('apps:list', async (opts) => appsproxy.listApps(opts || {}));
   handle('apps:login', async (app, opts) => appsproxy.login(app, opts || {}));
+  const inHomeOf = (fn) => async (...args) => {
+    const opts = args[args.length - 1];
+    return teleport.withHome(opts && typeof opts === 'object' ? opts.home : null, () => fn(...args));
+  };
+  // MCP server apps: their client config, and their own OAuth sign-in.
+  handle('apps:mcpConfig', inHomeOf(async (name, opts) => teleport.mcpServersFor({ proxy: opts?.proxy, names: [name] })));
+  handle('apps:mcpLoginArgs', async (name, opts) => ({
+    command: teleport.findTsh(), args: teleport.mcpLoginArgs(name, opts || {}),
+    teleportHome: opts?.home || teleport.homeForProxy(opts?.proxy) || null,
+  }));
+  handle('apps:mcpLogout', inHomeOf(async (name, opts) => teleport.mcpLogout(name, opts || {})));
   handle('apps:logout', async (app, opts) => appsproxy.logout(app, opts || {}));
   handle('apps:launch', async (app, opts) => {
     const base = /^https?:\/\//.test(app?.publicAddr || '') ? app.publicAddr : `https://${app.publicAddr}`;
@@ -1870,11 +1883,38 @@ function registerIpc() {
     return { args: [], why: r.why };
   };
 
+  /*
+   * The Teleport MCP apps chosen for assistants (an app's menu → Use in my AI
+   * assistants), as `tsh mcp config` defines them — one tsh call per cluster,
+   * made at launch so the definitions always match the tsh and login in use.
+   * An app that cannot be configured (logged out, gone) is reported and left
+   * out; the assistant still starts.
+   */
+  const teleportMcpServers = async () => {
+    const chosen = Array.isArray(store.settings.aiMcpApps) ? store.settings.aiMcpApps : [];
+    const byCluster = new Map();
+    for (const a of chosen) {
+      if (!a?.name || !a?.proxy) continue;
+      const k = `${a.proxy}\u0000${a.home || ''}`;
+      if (!byCluster.has(k)) byCluster.set(k, { proxy: a.proxy, home: a.home || null, names: [] });
+      byCluster.get(k).names.push(a.name);
+    }
+    const servers = {};
+    const problems = [];
+    for (const g of byCluster.values()) {
+      const r = await teleport.withHome(g.home, () => teleport.mcpServersFor(g));
+      Object.assign(servers, r.servers);
+      problems.push(...r.errors.map((e) => `${e.name}: ${e.error}`));
+    }
+    return { servers, problems };
+  };
+
   handle('ai:launch', async (id, { withMcp = true, resume = '', name = '' } = {}) => {
     aiAll();
     const recipe = await recipeArgsFor(id, aiLauncherFor(id));
+    const tmcp = withMcp ? await teleportMcpServers() : { servers: {}, problems: [] };
     const l = aiclients.launch(id, {
-      recipeArgs: recipe.args,
+      recipeArgs: recipe.args, extraMcp: tmcp.servers,
       spec: withMcp ? aiSpec() : null, launcher: aiLauncherFor(id),
       model: (store.settings.aiClientModel || {})[id] || '',
       extraArgs: (store.settings.aiClientArgs || {})[id] || '',
@@ -1882,7 +1922,10 @@ function registerIpc() {
       resume, name,
     });
     aiclients.writeFiles(l.files);
-    return { command: l.command, args: l.args, env: l.env, title: l.title, launched: l.launched, cwd: aiWorkdir() };
+    return {
+      command: l.command, args: l.args, env: l.env, title: l.title, launched: l.launched, cwd: aiWorkdir(),
+      teleportMcp: Object.keys(tmcp.servers), teleportMcpProblems: tmcp.problems,
+    };
   });
 
   /*
@@ -1923,6 +1966,43 @@ function registerIpc() {
    * shows them and where an assistant can be asked to read them again.
    */
   const savedDir = () => path.join(aiWorkdir(), 'saved');
+
+  /*
+   * A file given to the assistant from a server or a pod — dropped on its
+   * panel, or *Send to the AI* — copied into the assistant's own folder
+   * (attachments/<host>/), which is the one place every assistant can read
+   * without asking. Kept, not temporary: the assistant may come back to it
+   * later in the conversation. Capped, since an assistant reads text and
+   * images, not disk images.
+   */
+  handle('ai:attach', async ({ connId, kubeSpec, remotePath, label } = {}) => {
+    if (!remotePath) throw new Error('Which file?');
+    const safe = (x) => String(x || 'remote').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80) || 'remote';
+    const dir = path.join(aiWorkdir(), 'attachments', safe(label));
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, safe(path.posix.basename(remotePath)));
+    const MAX = 50 * 1024 * 1024;
+    if (kubeSpec) {
+      const r = await kubefs.downloadPath(kubeSpec, remotePath, dest);
+      if (!r?.ok) throw new Error(r?.error || 'kubectl cp failed');
+      return { ok: true, path: dest };
+    }
+    const s = await requireConn(connId).getSftp();
+    const st = await s.stat(remotePath);
+    if ((st.size ?? 0) > MAX) throw new Error(`${path.posix.basename(remotePath)} is too large to give the assistant (${st.size} bytes)`);
+    const h = await s.open(remotePath, 1 /* READ */);
+    try {
+      const chunks = [];
+      let off = 0;
+      for (;;) {
+        const d = await s.readChunk(h, off, s.maxRead);
+        if (!d || !d.length) break;
+        chunks.push(d); off += d.length;
+      }
+      fs.writeFileSync(dest, Buffer.concat(chunks));
+    } finally { await s.close(h).catch(() => {}); }
+    return { ok: true, path: dest };
+  });
   const savedPath = (file) => {
     const p = path.join(savedDir(), path.basename(String(file || '')));
     if (!p.endsWith('.md')) throw new Error('Not a saved response');
@@ -2496,6 +2576,7 @@ function registerIpc() {
   handle('teleport:rolesForResources', async (requests, ids) => teleport.rolesForResources(requests, ids));
   handle('teleport:requestKinds', async () => teleport.REQUEST_KINDS);
   handle('teleport:requestPreview', async (opts) => ['tsh', ...teleport.createRequestArgs(opts || {})]);
+  handle('teleport:requestCaps', async () => teleport.requestCaps());
   handle('teleport:webapiPing', async (opts) => nettools.webapiPing(opts || {}));
   // The cluster's page in the Teleport web UI. Built here and opened here, so
   // the renderer never gets to hand an arbitrary URL to the browser.
@@ -3406,6 +3487,19 @@ function registerIpc() {
     await fsp.writeFile(r.filePath, got.text, 'utf8');
     return { path: r.filePath, bytes: got.text.length };
   });
+  handle('recordings:videoInfo', async () => teleport.videoExportInfo());
+  handle('recordings:exportVideo', async (sid, opts = {}) => {
+    const info = teleport.videoExportInfo();
+    const stamp = (opts.startedAt ? new Date(opts.startedAt) : new Date()).toISOString().slice(0, 19).replace(/:/g, '-');
+    const safe = String(opts.node || 'desktop').replace(/[^\w.-]+/g, '_');
+    const r = await dialog.showSaveDialog(dialogParent(), {
+      title: 'Save the recording as a video',
+      defaultPath: path.join(app.getPath('downloads'), `${stamp}_${safe}_${String(sid).slice(0, 8)}.${info.ext}`),
+      filters: [{ name: info.ext === 'mp4' ? 'MP4 video' : 'AVI video', extensions: [info.ext] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    return teleport.exportRecording(sid, { proxy: opts.proxy, home: opts.home || null, out: r.filePath });
+  });
   handle('recordings:chooseSaveDir', async () => {
     const r = await dialog.showOpenDialog(dialogParent(), {
       title: 'Save transcripts into',
@@ -3589,9 +3683,26 @@ function registerIpc() {
   /* --- terminals --- */
   handle('term:open', async (connId, opts) => {
     const c = requireConn(connId);
-    const rec = await c.openTerminal(opts || {});
-    return { id: rec.id };
+    const o = { ...(opts || {}) };
+    /*
+     * Your shell style, if the renderer says this host gets it (its host,
+     * cluster and global switches, resolved there) and nothing else was asked
+     * to run. Not on a beam: `tsh beams exec` gives a command no terminal, and
+     * a beam's own dotfiles belong in its Phase.
+     */
+    const ctx = o.shellStyle;
+    delete o.shellStyle;
+    if (ctx && !o.command && c.transport !== 'beam') {
+      const command = shellstyle.bootstrapCommand({ ...(store.settings.shellStyle || {}), enabled: true }, ctx);
+      if (command) { o.command = command; o.tty = true; }
+    }
+    const rec = await c.openTerminal(o);
+    return { id: rec.id, shellStyle: !!o.tty };
   });
+  handle('shellstyle:detect', async () => shellstyle.detectLocal());
+  handle('shellstyle:importAliases', async (opts) => shellstyle.importAliases(opts || {}));
+  handle('shellstyle:preview', async (cfg, ctx) => shellstyle.preview(cfg, ctx || {}));
+  handle('shellstyle:prompts', async () => ({ prompts: shellstyle.PROMPTS, defaults: shellstyle.DEFAULTS }));
   handle('term:write', async (connId, id, data) => { requireConn(connId).writeTerminal(id, data); return true; });
   handle('term:resize', async (connId, id, cols, rows) => { requireConn(connId).resizeTerminal(id, cols, rows); return true; });
   handle('term:close', async (connId, id) => { requireConn(connId).closeTerminal(id); return true; });

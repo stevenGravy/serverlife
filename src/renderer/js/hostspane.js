@@ -337,15 +337,53 @@ async function setPref(patch) {
 
 function sortPref() { return state.settings.hostsPaneSort || { mode: 'name' }; }
 
-/* All / SSH / K8s: the sidebar's filter, shared — set from the pane's pills or the sidebar's (sidebar.setHostKind). */
-function paneKind(sidebar) {
-  if (state.settings.kubeEnabled === false) return 'ssh';
-  return sidebar?.hostKindShown?.() || 'all';
+/*
+ * SSH / K8s / Apps / DB: which of a cluster's resources this pane lists,
+ * four independent switches like the sidebar's — but the pane's own, and
+ * all on by default. The sidebar keeps Apps and DB off so they never take
+ * over a narrow column; this pane is the "everything on this cluster" view
+ * and has the room. (It used to borrow the sidebar's old single All/SSH/K8s
+ * choice; when that became independent toggles, hostKindShown() started
+ * returning an object, every kube cluster was filtered out here, and the
+ * pills called a setHostKind() that no longer existed.)
+ */
+const PANE_KINDS = ['ssh', 'kube', 'apps', 'db'];
+function paneKinds() {
+  const saved = state.settings.hostsPaneKinds || {};
+  const k = Object.fromEntries(PANE_KINDS.map((x) => [x, saved[x] !== false]));
+  if (state.settings.kubeEnabled === false) k.kube = false;
+  return k;
 }
-function inPaneKind(h, kind) {
-  if (kind === 'all') return true;
-  const isKube = h.kind === 'kube' || h.kind === 'kube_cluster' || /^kube:/.test(h.id || '') || /\/kube_cluster\//.test(h.resourceId || '');
-  return kind === 'kube' ? isKube : !isKube;
+function isKubeHost(h) {
+  return h.kind === 'kube' || h.kind === 'kube_cluster' || /^kube:/.test(h.id || '') || /\/kube_cluster\//.test(h.resourceId || '');
+}
+function inPaneKind(h, kinds) {
+  return isKubeHost(h) ? kinds.kube : kinds.ssh;
+}
+function togglePaneKind(kind) {
+  const cur = paneKinds();
+  return setPref({ hostsPaneKinds: { ...(state.settings.hostsPaneKinds || {}), [kind]: !cur[kind] } });
+}
+
+/**
+ * The logged-in root Teleport profile behind a group, or null — apps and
+ * databases are listed per proxy, so a leaf, an ssh_config file, the Saved
+ * group, or a cluster whose login has lapsed has none to offer here.
+ */
+function clusterProfile(groupKey) {
+  if (!groupKey || groupKey === 'profiles' || leafOf(groupKey)) return null;
+  const p = (state.teleportProfiles || []).find((x) => groupKeyFor(x) === groupKey);
+  return p && !p.expired && !p.savedOnly ? p : null;
+}
+
+/** Whether any open hosts pane is drawing a cluster's databases — asked by the sidebar's tunnel poll. */
+function anyPaneShowsDb() {
+  if (!paneKinds().db) return false;
+  for (const [id, view] of live) {
+    if (!state.getPane(id)) { live.delete(id); continue; }
+    if (clusterProfile(view.groupKey)) return true;
+  }
+  return false;
 }
 function nameOf(h) { return h.name || h.alias || ''; }
 
@@ -434,25 +472,119 @@ function render(pane) {
     // Watched hosts that have left the inventory are drawn here too: this
     // pane is the fleet view, and "what is missing" is a fleet question.
     const isProfiles = view.groupKey === 'profiles';
-    const kind = paneKind(sidebar);
-    const all = (isProfiles ? here.hosts : [...here.hosts, ...missingIn(view.groupKey, here.hosts)]).filter((h) => inPaneKind(h, kind));
+    const kinds = paneKinds();
+    // Saved profiles are not a cluster's resources — the kind switches are
+    // hidden there, and do not get to empty that list either.
+    const all = isProfiles ? here.hosts
+      : [...here.hosts, ...missingIn(view.groupKey, here.hosts)].filter((h) => inPaneKind(h, kinds));
     const q = view.filter.trim() ? compileQuery(view.filter) : null;
     const hosts = q ? all.filter(q.match) : all;
+    sidebar.setPaneDbInterest?.(anyPaneShowsDb);
+    if (kinds.db && clusterProfile(view.groupKey)) sidebar.ensureTunnelPolling?.();
 
     clear(host);
     host.append(
       toolbar(pane, view, groups, all, hosts, here, sidebar),
       el('div', { class: 'hp-body' + (boxView() ? ' boxes' : tableView() ? ' table' : '') },
-        ...(here.loading
-          ? [el('div', { class: 'hp-empty', text: 'Reading that cluster…' })]
-          : here.error
-          ? [el('div', { class: 'hp-empty' },
-              el('div', { style: 'color:var(--amber)', text: here.error }),
-              el('div', { class: 'hint', style: 'margin-top:8px', text: 'A leaf is read with its own tsh ls; the certificate for the root has to be good.' }))]
-          : content(pane, view, hosts, isProfiles))));
+        ...bodyContent(pane, view, sidebar, hosts, here, isProfiles, q)));
   }).catch((e) => {
     host.append(el('div', { class: 'hp-empty', text: e.message }));
   });
+}
+
+/**
+ * Everything under the toolbar: the hosts (SSH nodes and kube clusters, as
+ * the kind switches say), then — for a logged-in root Teleport cluster — its
+ * applications and databases. Shared by the full render and the debounced
+ * filter redraw, so typing in the filter narrows all of it, not just hosts.
+ */
+function bodyContent(pane, view, sidebar, hosts, here, isProfiles, q) {
+  if (here.loading) return [el('div', { class: 'hp-empty', text: 'Reading that cluster…' })];
+  if (here.error) {
+    return [el('div', { class: 'hp-empty' },
+      el('div', { style: 'color:var(--amber)', text: here.error }),
+      el('div', { class: 'hint', style: 'margin-top:8px', text: 'A leaf is read with its own tsh ls; the certificate for the root has to be good.' }))];
+  }
+  if (isProfiles) return content(pane, view, hosts, true);
+
+  const kinds = paneKinds();
+  const p = clusterProfile(view.groupKey);
+  const resources = p ? [
+    kinds.apps ? appsSection(pane, view, sidebar, p, q) : null,
+    kinds.db ? dbSection(pane, view, sidebar, p, q) : null,
+  ].filter(Boolean) : [];
+
+  // With SSH and K8s both switched off there are no hosts to look for, so
+  // "No hosts in this group" would be noise above the apps and databases.
+  const hostPart = kinds.ssh || kinds.kube || !resources.length ? content(pane, view, hosts, false) : [];
+  // An empty-hosts message reads as "this cluster has nothing" — not true
+  // when its apps or databases are right below it.
+  if (resources.length && !hosts.length && !view.filter) return resources;
+  return [...hostPart, ...resources];
+}
+
+/** A collapsible section heading in the same style as a folder's. */
+function resourceHead(pane, view, id, icon, name, count, extra = null) {
+  const shut = view.shut.has(id);
+  const head = el('div', { class: 'hp-head hp-res-head', style: '--depth:0' },
+    el('span', { class: 'chev', text: shut ? '▶' : '▼' }),
+    el('span', { class: 'fico', text: icon }),
+    el('span', { class: 'name', text: name }),
+    el('span', { class: 'count', text: String(count) }),
+    extra);
+  head.addEventListener('click', () => {
+    shut ? view.shut.delete(id) : view.shut.add(id);
+    render(pane);
+  });
+  return head;
+}
+
+/**
+ * A cluster's Teleport applications — the same rows (sidebar.appRow) as the
+ * sidebar's Apps group and the Apps pane, so log in / launch / cloud shell
+ * and the logged-in and VNet tags all behave identically here.
+ */
+function appsSection(pane, view, sidebar, profile, q) {
+  const info = sidebar.appsFor?.(profile);
+  if (!info) sidebar.refreshAppsFor?.(profile);
+  const apps = (info?.apps || []).filter((a) => !q || q.match(a))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (apps.length) sidebar.refreshAppsLoginStatuses?.(profile, apps.filter((a) => a.transport !== 'tcp' && a.transport !== 'mcp').map((a) => a.name));
+  const total = info?.apps?.length || 0;
+  const id = 'res:apps';
+  const open = el('button', {
+    class: 'ghost-btn sm', text: 'Apps pane',
+    title: 'Every app on this cluster in a pane of its own, with sorting and cards',
+    onClick: (e) => { e.stopPropagation(); sidebar.openAppsPaneFor?.(profile); },
+  });
+  const out = el('div', { class: 'hp-res' },
+    resourceHead(pane, view, id, '🌐', 'Applications', q && total ? `${apps.length} of ${total}` : total, total ? open : null));
+  if (view.shut.has(id)) return out;
+  if (!info) out.append(el('div', { class: 'hp-res-empty', text: 'Reading apps…' }));
+  else if (info.error) out.append(el('div', { class: 'hp-res-empty', style: 'color:var(--amber)', text: info.error }));
+  else if (!apps.length) out.append(el('div', { class: 'hp-res-empty', text: total ? 'No apps match that filter.' : 'No apps on this cluster that you can see.' }));
+  else out.append(el('div', { class: boxView() ? 'ap-cards' : 'ap-list' }, ...apps.map((a) => sidebar.appRow(a, profile))));
+  return out;
+}
+
+/** A cluster's databases — sidebar.dbRow, with its db user/name, Test, Connect and Export. */
+function dbSection(pane, view, sidebar, profile, q) {
+  const info = sidebar.dbFor?.(profile);
+  if (!info) sidebar.refreshDbFor?.(profile);
+  const dbs = (info?.dbs || []).filter((d) => !q || q.match(d))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const total = info?.dbs?.length || 0;
+  const id = 'res:db';
+  const out = el('div', { class: 'hp-res' },
+    resourceHead(pane, view, id, '🛢', 'Databases', q && total ? `${dbs.length} of ${total}` : total));
+  if (view.shut.has(id)) return out;
+  if (!info) out.append(el('div', { class: 'hp-res-empty', text: 'Reading databases…' }));
+  else if (info.error) out.append(el('div', { class: 'hp-res-empty', style: 'color:var(--amber)', text: info.error }));
+  else if (!dbs.length) out.append(el('div', { class: 'hp-res-empty', text: total ? 'No databases match that filter.' : 'No databases on this cluster that you can see.' }));
+  // Always rows, even in Boxes: each carries two inputs and three buttons,
+  // which a 230px tile would wrap into a column.
+  else out.append(el('div', { class: 'ap-list' }, ...dbs.map((d) => sidebar.dbRow(d, profile))));
+  return out;
 }
 
 /**
@@ -483,8 +615,14 @@ async function refreshCurrent(pane, view, groups, sidebar) {
         await sidebar.refreshSshConfigs(g.key);
       } else {
         const p = (state.teleportProfiles || []).find((x) => groupKeyFor(x) === view.groupKey);
-        if (p) await sidebar.refreshProfile(p);
-        else await sidebar.refreshInventory();
+        if (p) {
+          // Apps and databases are cached per proxy and only fetched when
+          // missing; Refresh here means "re-read this cluster", all of it.
+          const kinds = paneKinds();
+          if (kinds.apps) sidebar.refreshAppsFor?.(p);
+          if (kinds.db) sidebar.refreshDbFor?.(p);
+          await sidebar.refreshProfile(p);
+        } else await sidebar.refreshInventory();
       }
     }
   } catch (e) {
@@ -539,9 +677,11 @@ function toolbar(pane, view, groups, all, shown, here = {}, sidebar) {
       // the full render does, cache and all.
       import('./sidebar.js').then((sidebar) => {
         const src = hostsFor(view, groups, sidebar, () => render(pane));
-        const list = [...src.hosts, ...missingIn(view.groupKey, src.hosts)].filter((h) => inPaneKind(h, paneKind(sidebar)));
+        const kinds = paneKinds();
+        const list = isProfiles ? src.hosts
+          : [...src.hosts, ...missingIn(view.groupKey, src.hosts)].filter((h) => inPaneKind(h, kinds));
         clear(body);
-        body.append(...content(pane, view, q ? list.filter(q.match) : list, isProfiles));
+        body.append(...bodyContent(pane, view, sidebar, q ? list.filter(q.match) : list, src, isProfiles, q));
         const n = pane.hostsHost.querySelector('.hp-count');
         if (n) n.textContent = countText(q ? list.filter(q.match).length : list.length, list.length);
       });
@@ -615,12 +755,26 @@ function toolbar(pane, view, groups, all, shown, here = {}, sidebar) {
         ? 'Labels most of these hosts share are their own columns — click for one combined Labels column'
         : 'Break out the labels most of these hosts share into their own sortable columns',
       () => setPref({ hostsPaneLabelColumns: !labelColumnsOn() }))] : []),
-    ...(isProfiles || state.settings.kubeEnabled === false ? [] : [el('span', { class: 'hp-kinds', style: 'display:inline-flex;gap:4px' },
-      ...[['all', 'All'], ['ssh', 'SSH'], ['kube', 'K8s']].map(([k, label]) => el('button', {
-        class: 'sb-kind-tab' + (paneKind(sidebar) === k ? ' active' : ''), dataset: { kind: k }, text: label,
-        title: k === 'all' ? 'SSH hosts and Kubernetes clusters' : k === 'ssh' ? 'SSH hosts only' : 'Kubernetes clusters only',
-        onClick: () => sidebar?.setHostKind?.(k),
-      })))]),
+    ...(() => {
+      if (isProfiles) return [];
+      // Apps and DB only where there is a logged-in root cluster to list
+      // them from; K8s only while KubeLife is on. One switch alone is no choice.
+      const hasCluster = !!clusterProfile(view.groupKey);
+      const offered = [
+        ['ssh', 'SSH', 'SSH nodes'],
+        state.settings.kubeEnabled === false ? null : ['kube', 'K8s', 'Kubernetes clusters'],
+        hasCluster ? ['apps', 'Apps', 'Teleport applications on this cluster'] : null,
+        hasCluster ? ['db', 'DB', 'Databases on this cluster'] : null,
+      ].filter(Boolean);
+      if (offered.length < 2) return [];
+      const kinds = paneKinds();
+      return [el('span', { class: 'hp-kinds', style: 'display:inline-flex;gap:4px' },
+        ...offered.map(([k, label, what]) => el('button', {
+          class: 'sb-kind-tab' + (kinds[k] ? ' active' : ''), dataset: { kind: k }, text: label,
+          title: `${kinds[k] ? 'Showing' : 'Hiding'} ${what} — click to ${kinds[k] ? 'hide' : 'show'} them in this pane`,
+          onClick: () => togglePaneKind(k),
+        })))];
+    })(),
     ...(isProfiles ? [] : [sortSel]),
     find,
     el('span', {

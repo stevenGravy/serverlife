@@ -11,6 +11,54 @@ tagged `v<version>`.
 
 ---
 
+## [0.43.0] — 2026-12-04
+
+Your own shell on servers, nothing installed; a real file editor with Vim
+or Emacs keys; files dropped on the AI; Teleport 19's specific logins, MCP
+apps and desktop recordings as video; and an icon on every right-click.
+
+### Added
+
+- **Your shell on servers** — a host's *Shell style* carries your prompt,
+  theme, plugins and aliases into its sessions, with nothing installed: a
+  private temporary folder for the session, removed once the shell has read
+  it. A server's own Oh My Zsh or Starship is used where it has one.
+- **Specific logins on a node in an access request** (Teleport 19) — ask for
+  `root` or `deploy` on one node rather than whatever the role allows.
+- **MCP server apps** — *Copy client config (JSON)* for any assistant, and
+  *MCP sign-in* / sign-out for one that asks for its own.
+- **Desktop recordings as video** — *Video…* on a desktop session's
+  recording (`tsh recordings export`), and *Transcript…* for an SSH one.
+- **Apps pane** — every app on a cluster in a pane of its own.
+
+- **Vim or Emacs keys in the file editor**, chosen on its bar and
+  remembered; `:w` saves in Vim.
+- **Give files to the AI** — drop them on the AI panel from Finder or from a
+  file list, or right-click → *Send to the AI*; files on a server or in a pod
+  are fetched into the assistant's folder first. 📎 in the panel lists what
+  it has been given.
+
+### Changed
+
+- **The file editor is a real editor** — highlighting by file type, find and
+  replace with regex, go to line, wrap, ⌘S to save, and a warning before
+  closing with changes — in place of a plain text box, for files on a
+  server, in a pod or on this machine.
+- **An icon beside every right-click action** that says what it does —
+  delete, copy, open, run, stop, log in, export and the rest — across every
+  menu in the app, chosen from the action's own name where it had none.
+
+### Fixed
+
+- **A server was marked as needing MFA just because it failed to connect.**
+  A wrong login, an expired certificate or a node that is down fail the same
+  way, and a host marked wrongly went through tsh with an MFA prompt from
+  then on. Now it is marked only when you choose an MFA connection (*Open
+  with MFA*, *Reopen with MFA*) or mark it yourself — or when a command that
+  failed the usual way then worked through tsh.
+
+---
+
 ## [0.42.3] — 2026-12-01
 
 No more tunnels left running after ServerLife has gone — the ones that kept

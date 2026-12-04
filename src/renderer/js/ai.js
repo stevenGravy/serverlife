@@ -199,7 +199,11 @@ export async function openAi(id, {
   try {
     await addSession(c, l, { prompt, send, name });
   } catch (e) { return toast(e.message, 'error'); }
-  status(`${l.title}${mcpOk ? ' — with ServerLife’s tools' : ''}`, 6000);
+  const tm = l.teleportMcp || [];
+  status(`${l.title}${mcpOk ? ' — with ServerLife’s tools' : ''}${tm.length ? ` and ${tm.length} Teleport MCP server${tm.length === 1 ? '' : 's'}` : ''}`, 6000);
+  if (l.teleportMcpProblems?.length) {
+    toast(`Not given to the assistant — ${l.teleportMcpProblems.join('; ')}`, 'error', 9000);
+  }
   if (!fromStartup) offerAlways(c);
 }
 
@@ -477,13 +481,18 @@ function ensurePanel() {
     class: 'ghost-btn sm', text: '\u2193 Save', title: 'Save a response — the selection, the screen or the whole conversation',
     onClick: async (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 4, saveMenuItems(activeSession?.pane)); },
   });
+  // What has been given to the assistant this session — dropped on the panel, or *Send to the AI*.
+  const attachBtn = el('button', {
+    class: 'ghost-btn sm ai-attached hidden', text: '\u{1F4CE}', title: 'Files given to the assistant',
+    onClick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 4, attachedMenuItems()); },
+  });
   const hideBtn = el('button', {
     class: 'icon-btn sm', text: '⟩', title: 'Hide the assistant (it keeps running) — the ✦ button brings it back',
     onClick: () => showAiPanel(false),
   });
   const node = el('aside', { id: 'ai-panel', class: 'hidden' },
     el('div', { class: 'ai-head' },
-      el('span', { class: 'ai-badge', text: '✦ AI' }), chips, el('span', { style: 'flex:1' }), promptsBtn, saveBtn, enterBtn, addBtn, hideBtn),
+      el('span', { class: 'ai-badge', text: '✦ AI' }), chips, el('span', { style: 'flex:1' }), attachBtn, promptsBtn, saveBtn, enterBtn, addBtn, hideBtn),
     body,
     keyBar());
   /*
@@ -516,7 +525,41 @@ function ensurePanel() {
       for (const pid of state.panesOf(state.activeTabId)) state.getPane(pid)?.view.fitNow();
     },
   });
-  panel = { node, resizer, chips, body };
+  /*
+   * Drop files on the panel to give them to the assistant: from Finder or
+   * the desktop as they are, from ServerLife's own file lists too — a file
+   * on a server or in a pod is fetched into the assistant's folder first.
+   */
+  const canTake = (e) => [...(e.dataTransfer?.types || [])].some((t) => t === 'Files' || t === 'application/x-serverlife');
+  node.addEventListener('dragover', (e) => {
+    if (!canTake(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    node.classList.add('ai-drop');
+  });
+  node.addEventListener('dragleave', (e) => { if (!node.contains(e.relatedTarget)) node.classList.remove('ai-drop'); });
+  node.addEventListener('drop', async (e) => {
+    if (!canTake(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    node.classList.remove('ai-drop');
+    const items = [];
+    const raw = e.dataTransfer.getData('application/x-serverlife');
+    if (raw) {
+      try {
+        const { from, entries } = JSON.parse(raw);
+        const { explorers } = await import('./explorer.js');
+        items.push(...itemsFromExplorer(explorers.get(from), entries));
+      } catch { /* not ours after all */ }
+    } else {
+      for (const f of e.dataTransfer.files || []) {
+        const p = window.api.files.pathFor(f);
+        if (p) items.push({ path: p, name: f.name });
+      }
+    }
+    if (items.length) await giveFilesToAi(items);
+  });
+  panel = { node, resizer, chips, body, attachBtn };
   return panel;
 }
 
@@ -570,6 +613,96 @@ export function applyAiKeys() {
 }
 
 /** Whether the panel is on screen. */
+/** A file list's chosen entries, as things to give the assistant. */
+export function itemsFromExplorer(ex, entries = []) {
+  if (!ex) return [];
+  const kind = ex.source?.kind;
+  const files = entries.filter((x) => x && x.type !== 'directory' && !x.isDir);
+  if (kind === 'local') return files.map((x) => ({ path: x.path, name: x.name }));
+  if (kind === 'kube') {
+    const spec = ex.source.kubeSpec;
+    return files.map((x) => ({ name: x.name, remote: { kubeSpec: spec, path: x.path, label: spec?.podName || spec?.contextName || 'pod' } }));
+  }
+  if (kind === 'remote' && ex.connId) {
+    const label = state.getConnection(ex.connId)?.label || 'server';
+    return files.map((x) => ({ name: x.name, remote: { connId: ex.connId, path: x.path, label } }));
+  }
+  return [];
+}
+
+/** Quoted only when it has to be, so a plain path reads as one. */
+const asArg = (p) => (/[\s'"\\]/.test(p) ? `"${p.replace(/(["\\$`])/g, '\\$1')}"` : p);
+
+/**
+ * Give files to the assistant in front: their paths typed into its input —
+ * not sent, so the question can follow — after fetching any that live on a
+ * server or in a pod into its folder. Each is listed under 📎 in the
+ * panel's header, to give again, open where it is, or copy.
+ */
+export async function giveFilesToAi(items) {
+  if (!aiSessions.length) { await toggleAiPanel(); toast('Open an assistant, then drop the files again', 'info'); return; }
+  showAiPanel(true);
+  const rec = activeSession || aiSessions[0];
+  const paths = [];
+  for (const it of items) {
+    if (it.path) { paths.push(it.path); continue; }
+    try {
+      status(`Fetching ${it.name} for the assistant…`, 0);
+      const r = await window.api.ai.attach({ ...it.remote, remotePath: it.remote.path });
+      paths.push(r.path);
+      it.path = r.path;
+    } catch (e) { toast(`${it.name}: ${e.message}`, 'error'); }
+  }
+  status('');
+  if (!paths.length) return;
+  rec.attached = rec.attached || [];
+  for (const it of items.filter((x) => x.path)) {
+    rec.attached = rec.attached.filter((a) => a.path !== it.path);
+    rec.attached.push({ name: it.name || it.path.split('/').pop(), path: it.path, from: it.remote ? it.remote.label : 'this machine', at: Date.now() });
+  }
+  syncAttached();
+  const text = paths.map(asArg).join(' ') + ' ';
+  /*
+   * An assistant still starting has no input to type into yet — what is sent
+   * then is lost — so the paths wait, the way a first question does, until it
+   * has settled at its prompt (watchQuestions), and go in unsent.
+   */
+  if (!rec.settled) {
+    rec.pendingPrompt = (rec.pendingPrompt ? rec.pendingPrompt + ' ' : '') + text.trim();
+    rec.pendingSend = false;
+    status(`${paths.length} file${paths.length === 1 ? '' : 's'} will go to ${rec.pane.title || 'the assistant'} as soon as it is ready`, 6000);
+    return;
+  }
+  const { sendToPane } = await import('./sessions.js');
+  sendToPane(rec.pane, text);
+  rec.pane.view.focus?.();
+  status(`Gave ${paths.length} file${paths.length === 1 ? '' : 's'} to ${rec.pane.title || 'the assistant'} — add your question`, 6000);
+}
+
+function syncAttached() {
+  const n = (activeSession?.attached || []).length;
+  panel?.attachBtn?.classList.toggle('hidden', !n);
+  if (panel?.attachBtn) panel.attachBtn.textContent = n ? `\u{1F4CE} ${n}` : '\u{1F4CE}';
+}
+
+function attachedMenuItems() {
+  const list = [...(activeSession?.attached || [])].reverse();
+  if (!list.length) return [{ label: 'Nothing given to this assistant yet — drop files on the panel', disabled: true }];
+  return [
+    { label: 'Given to this assistant', heading: true },
+    ...list.map((a) => ({
+      label: a.name, sub: a.from, icon: '\u{1F4CE}',
+      submenu: [
+        { label: 'Give it again', onClick: () => giveFilesToAi([{ path: a.path, name: a.name }]) },
+        { label: 'Show in Finder', onClick: () => window.api.local.reveal(a.path) },
+        { label: 'Copy path', onClick: () => window.api.clipboard.write(a.path) },
+      ],
+    })),
+    { sep: true },
+    { label: 'Clear this list', onClick: () => { activeSession.attached = []; syncAttached(); } },
+  ];
+}
+
 export function aiPanelShown() {
   return !!panel && !panel.node.classList.contains('hidden');
 }
@@ -612,6 +745,7 @@ function selectSession(rec) {
     s.pane.element.classList.toggle('hidden', s !== rec);
     s.chip.classList.toggle('active', s === rec);
   }
+  syncAttached();
   requestAnimationFrame(() => { rec.pane.view.fitNow(); rec.pane.view.focus?.(); });
 }
 
@@ -880,6 +1014,8 @@ function watchQuestions() {
        * question it asks first (a folder to trust, a sign-in), which is left
        * for the person to answer. Given up on after two minutes.
        */
+      // Settled at its prompt at least once: input given from now on goes straight in.
+      if (!r.settled && r.pane.termId && still >= 1500 && tail.trim() && !asking) r.settled = true;
       if (r.pendingPrompt && r.pane.termId) {
         if (still >= 1500 && tail.trim() && !asking) {
           const text = r.pendingPrompt;

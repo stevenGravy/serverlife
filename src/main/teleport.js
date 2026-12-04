@@ -1704,7 +1704,10 @@ async function listRecordings({ proxy, fromUtc, toUtc, limit } = {}) {
   // from this kind of noise, so it's the filter.
   const bySid = new Map();
   for (const e of Array.isArray(raw) ? raw : []) {
-    if (e && e.sid && e.proto) bySid.set(e.sid, e);
+    // A desktop session's end event (windows.desktop.session.end) carries
+    // desktop_addr/desktop_name and no `proto`, and is exactly the kind
+    // `tsh recordings export` can turn into a video — so it is kept too.
+    if (e && e.sid && (e.proto || isDesktopEvent(e))) bySid.set(e.sid, e);
   }
 
   const recordings = [...bySid.values()].map((e) => {
@@ -1718,31 +1721,35 @@ async function listRecordings({ proxy, fromUtc, toUtc, limit } = {}) {
     // `kubernetes_cluster` — checked first for exactly that reason. ssh
     // carries no `kubernetes_cluster` at all, so this falls through to
     // `server_hostname` for it exactly as before.
-    const name = e.kubernetes_cluster || e.server_hostname
+    const desktop = isDesktopEvent(e);
+    const name = e.kubernetes_cluster || e.desktop_name || e.server_hostname
       || e.app_name || e.db_service_name || e.db_name
-      || e.server_id || (e.sid ? e.sid.slice(0, 8) : '');
+      || e.desktop_addr || e.server_id || (e.sid ? e.sid.slice(0, 8) : '');
     return {
       sid: e.sid,
       cluster: e.cluster_name,
       proxy,
       user: e.user,
-      login: e.login,
+      login: e.login || e.windows_user,
       node: name,
       nodeId: e.server_id,
       addr: e.server_addr,
-      proto: e.proto || 'ssh',
+      proto: desktop ? 'desktop' : (e.proto || 'ssh'),
       // Absent (not explicitly false) shouldn't hide a recording that
       // otherwise has no way to say whether it was interactive — a non-ssh
       // session simply doesn't carry this field at all.
-      interactive: e.interactive !== false,
+      interactive: desktop || e.interactive !== false,
       participants: e.participants || [],
       recordingMode: e.session_recording,
-      labels: e.server_labels || {},
+      labels: e.server_labels || e.desktop_labels || {},
       startedAt: start,
       endedAt: stop,
       durationMs: start && stop ? stop - start : null,
       // A session recorded with mode "off" has no playable stream.
-      playable: e.session_recording !== 'off',
+      playable: desktop ? e.recorded !== false : e.session_recording !== 'off',
+      // tsh replays terminals; a desktop session is watched in the web UI or
+      // exported to a video file (exportRecording below).
+      video: desktop && e.recorded !== false,
     };
   }).filter((x) => x.sid);
 
@@ -2199,6 +2206,154 @@ function profileFiles({ proxy, home } = {}) {
   return [paths.yaml, paths.keys].filter((f) => fs.existsSync(f));
 }
 
+function isDesktopEvent(e) {
+  return /desktop\.session\.end$/.test(e?.event || '') || (!!e?.desktop_addr && !e?.proto);
+}
+
+/* ------------------------------------------------------------------ */
+/* Recordings as video                                                 */
+/* ------------------------------------------------------------------ */
+
+/** ffmpeg, where a Dock-launched app's PATH would not find it. */
+function findFfmpeg() {
+  const dirs = [...String(process.env.PATH || '').split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
+    'C:\\ffmpeg\\bin', path.join(os.homedir(), 'scoop', 'shims')];
+  const names = process.platform === 'win32' ? ['ffmpeg.exe'] : ['ffmpeg'];
+  for (const d of dirs) {
+    for (const n of names) {
+      const f = path.join(d, n);
+      try { fs.accessSync(f, fs.constants.X_OK); return f; } catch { /* not here */ }
+    }
+  }
+  return null;
+}
+
+/** What a desktop recording can be exported as here: MP4 with ffmpeg, AVI without. */
+function videoExportInfo() {
+  const ffmpeg = findFfmpeg();
+  return { ffmpeg, encoder: ffmpeg ? 'ffmpeg' : 'avi', ext: ffmpeg ? 'mp4' : 'avi' };
+}
+
+function exportRecordingArgs(sid, { proxy, out, encoder = 'auto' } = {}) {
+  const args = [];
+  if (proxy) args.push('--proxy=' + proxy);
+  args.push('recordings', 'export');
+  if (encoder) args.push('--encoder=' + encoder);
+  if (out) args.push('--out=' + out);
+  args.push(sid);
+  return args;
+}
+
+/**
+ * `tsh recordings export`: a recorded desktop session as a video file.
+ *
+ * Teleport exports desktop (RDP and X11) recordings only — an SSH session's
+ * recording is a terminal stream, replayed with `tsh play`, and has no video
+ * form of its own. The export can take as long as the session did, so the
+ * wait is long and the result is the file, not the output.
+ */
+function exportRecording(sid, { proxy, home, out, encoder } = {}) {
+  const info = videoExportInfo();
+  const enc = encoder || info.encoder;
+  const env = tshEnv(home ?? homeForProxy(proxy), proxy);
+  // tsh runs ffmpeg itself, by name — give it the directory it was found in.
+  if (info.ffmpeg) env.PATH = [path.dirname(info.ffmpeg), env.PATH || process.env.PATH || ''].join(path.delimiter);
+  return new Promise((resolve) => {
+    execFile(findTsh(), exportRecordingArgs(sid, { proxy, out, encoder: enc }), {
+      timeout: 4 * 60 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, env,
+    }, (err, stdout, stderr) => {
+      // eslint-disable-next-line no-control-regex
+      const text = `${stdout || ''}\n${stderr || ''}`.replace(/\x1b\[[0-9;]*m/g, '').trim();
+      let exists = false;
+      try { exists = !!out && fs.statSync(out).size > 0; } catch { /* not written */ }
+      if (err || !exists) {
+        resolve({ ok: false, error: (text.split('\n').find((l) => /error/i.test(l)) || text || 'tsh recordings export failed').replace(/^ERROR:\s*/i, '') });
+      } else {
+        resolve({ ok: true, path: out, encoder: enc });
+      }
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Access requests: asking for specific logins                         */
+/* ------------------------------------------------------------------ */
+
+let requestCapsCache = null;
+/**
+ * What this tsh's `request create` can say. Teleport 19 added inline
+ * constraints on a resource — "/main/node/<uuid>?logins=root" — so a request
+ * can ask for one login on a node rather than whatever the granting role
+ * allows; an older tsh rejects the id outright, so it is offered only where
+ * the help text says it is understood.
+ */
+async function requestCaps() {
+  const tsh = findTsh();
+  if (requestCapsCache?.tsh === tsh) return requestCapsCache.caps;
+  const r = await run(['request', 'create', '--help'], { timeout: 15000 });
+  const help = `${r.stdout}\n${r.stderr}`;
+  const caps = { loginConstraints: /inline constraints|\?logins=/i.test(help) };
+  requestCapsCache = { tsh, caps };
+  return caps;
+}
+
+/** A resource id with the logins asked for, in the form `--resource` takes. */
+function resourceWithLogins(id, logins = []) {
+  const list = (logins || []).map((l) => String(l).trim()).filter(Boolean);
+  if (!list.length) return id;
+  // Literal commas inside a value are escaped; the list itself is comma-separated.
+  return `${id}?logins=${list.map((l) => l.replace(/\\/g, '\\\\').replace(/,/g, '\\,')).join(',')}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* MCP server apps                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The `mcpServers` entries for Teleport MCP apps, as `tsh mcp config` writes
+ * them — the same definitions it would put in Claude Desktop's or Cursor's
+ * config, written here into a scratch file of ServerLife's own so they can
+ * be handed to whichever assistant the AI panel starts.
+ */
+async function mcpServersFor({ proxy, names = [], home } = {}) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sl-mcp-'));
+  const file = path.join(dir, 'mcp.json');
+  const errors = [];
+  try {
+    await fsp.writeFile(file, JSON.stringify({ mcpServers: {} }), { mode: 0o600 });
+    for (const name of names) {
+      const args = [];
+      if (proxy) args.push('--proxy=' + proxy);
+      args.push('mcp', 'config', '--client-config=' + file, '--json-format=pretty', name);
+      const r = await run(args, { timeout: 30000, home });
+      if (!r.ok) errors.push({ name, error: cleanTshError(r.stderr || r.stdout) || 'tsh mcp config failed' });
+    }
+    const json = JSON.parse(await fsp.readFile(file, 'utf8'));
+    return { servers: json.mcpServers || {}, errors };
+  } catch (e) {
+    return { servers: {}, errors: [...errors, { name: names.join(', '), error: e.message }] };
+  } finally {
+    fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Argv for the OAuth sign-in of an MCP server — run in a tab, since it opens a browser and may ask. */
+function mcpLoginArgs(name, { proxy } = {}) {
+  return [...(proxy ? ['--proxy=' + proxy] : []), 'mcp', 'login', name];
+}
+
+async function mcpLogout(name, { proxy, home } = {}) {
+  const r = await run([...(proxy ? ['--proxy=' + proxy] : []), 'mcp', 'logout', name], { timeout: 30000, home });
+  return { ok: r.ok, output: cleanTshError(r.stdout + r.stderr) };
+}
+
+/** tsh's last meaningful line, without its colour codes or the ERROR: label. */
+function cleanTshError(text) {
+  // eslint-disable-next-line no-control-regex
+  const lines = String(text || '').replace(/\x1b\[[0-9;]*m/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return (lines.find((l) => /^ERROR:/i.test(l)) || lines.pop() || '').replace(/^ERROR:\s*/i, '');
+}
+
 module.exports = {
   markCurrentProfile, expandHome, tctlRun,
   findTsh, version, compatibility, parseVersionWarning, versionInfo, compatFor,
@@ -2213,6 +2368,7 @@ module.exports = {
   listRequests, showRequest, assumeRequest, dropRequest, createRequest, switchProfile,
   searchRequestable, searchRequestableRoles, REQUEST_KINDS, createRequestArgs, inventoryNodeIds, inventoryKubeIds, kubeInventoryId,
   listRecordings, listActiveSessions, playArgs, latencyArgs, webSessionUrl, webClusterUrl, playText, searchRecordings,
+  exportRecording, exportRecordingArgs, videoExportInfo, requestCaps, resourceWithLogins, mcpServersFor, mcpLoginArgs, mcpLogout,
   toRecordingDate,
   findTctl, createJoinToken, nodeInstallCommand,
   findTeleport, signDbCert,

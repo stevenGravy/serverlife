@@ -369,6 +369,7 @@ export function handleMenu(action) {
     case 'recordings': openSessionsDialog('recordings'); break;
     case 'tsh-login': openLoginDialog(); break;
     case 'settings': openSettings(); break;
+    case 'shell-style': import('./shellstyle.js').then((m) => m.openShellStyleDialog()); break;
     case 'guide': import('./guide.js').then((m) => m.openGuide()); break;
     case 'about': openAbout(); break;
     case 'save-layout': saveWorkspaceNow().then(() => status('Current layout remembered')); break;

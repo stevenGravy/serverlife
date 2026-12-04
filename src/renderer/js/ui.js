@@ -218,9 +218,21 @@ export function confirm({ title, message, detail, confirmLabel = 'Confirm', dang
 
 let openMenu = null;
 
+/*
+ * Long menus say they can be typed into. Below this many rows the hint is
+ * clutter — the whole menu is visible at a glance anyway.
+ */
+const FIND_HINT_AT = 12;
+
 export function contextMenu(x, y, items) {
   closeContextMenu();
   const menu = buildMenu(items);
+  const rows = items.filter((i) => i && !i.sep && !i.heading).length;
+  const find = el('div', { class: 'ctx-find' + (rows >= FIND_HINT_AT ? '' : ' hidden') },
+    el('span', { class: 'ctx-find-icon', text: '⌕' }),
+    el('span', { class: 'ctx-find-q', text: 'Type to find…' }),
+    el('span', { class: 'ctx-find-keys', text: '↑↓ ↵' }));
+  menu.prepend(find);
   $('#ctxmenu-root').append(menu);
 
   // Keep the menu inside the viewport.
@@ -230,14 +242,248 @@ export function contextMenu(x, y, items) {
   menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
 
   openMenu = menu;
+  menuKeys = menuKeyHandler(menu, items, find);
   setTimeout(() => {
     // Dismiss on an outside press only. Closing on *any* mousedown removes the
     // menu before the button's own click event can fire, so every item would
     // silently do nothing when clicked with a real mouse.
     document.addEventListener('mousedown', onOutsidePress, true);
-    document.addEventListener('keydown', escClose, true);
+    document.addEventListener('keydown', menuKeys, true);
   }, 0);
   return menu;
+}
+
+let menuKeys = null;
+
+/**
+ * The keyboard, while a menu is open: ↑ ↓ to move, Enter to choose, and any
+ * other key typed to narrow the menu down to the rows that match — submenus
+ * searched too, each match showing where it lives ("Other ways to open ›
+ * Files without a terminal"), so "tmux" or "colour" finds the row without
+ * knowing which group or panel it was filed under. Escape clears the search
+ * first and closes the menu second; either way it stops there, rather than
+ * also closing the dialog the menu was opened over.
+ */
+function menuKeyHandler(menu, items, find) {
+  let query = '';
+  let resultNodes = [];
+  let active = -1;
+  const hintShown = !find.classList.contains('hidden');
+  const original = () => [...menu.children].filter((n) => n !== find && !resultNodes.includes(n));
+  const buttons = () => [...menu.querySelectorAll(':scope > button')]
+    .filter((b) => !b.disabled && b.style.display !== 'none');
+
+  const highlight = (i) => {
+    const list = buttons();
+    for (const b of list) b.classList.remove('kbd');
+    if (!list.length) { active = -1; return; }
+    active = (i + list.length) % list.length;
+    list[active].classList.add('kbd');
+    list[active].scrollIntoView({ block: 'nearest' });
+  };
+  menu.addEventListener('mousemove', () => {
+    if (active < 0) return;
+    for (const b of buttons()) b.classList.remove('kbd');
+    active = -1;
+  });
+
+  const apply = () => {
+    for (const n of resultNodes) n.remove();
+    resultNodes = [];
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const q = find.querySelector('.ctx-find-q');
+    if (!words.length) {
+      for (const n of original()) n.style.display = '';
+      find.classList.toggle('hidden', !hintShown);
+      find.classList.remove('active');
+      q.textContent = 'Type to find…';
+      active = -1;
+      return;
+    }
+    find.classList.remove('hidden');
+    find.classList.add('active');
+    q.textContent = query;
+    for (const n of original()) n.style.display = 'none';
+    const hits = flattenMenu(items).filter(({ it, trail }) => {
+      const hay = [...trail, it.label, it.sub || ''].join(' ').toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+    const panel = buildMenu(hits.length
+      ? hits.slice(0, 60).map(({ it, trail }) => ({
+          ...it,
+          submenu: undefined,
+          icon: iconOf(it),
+          // The nearest two steps say where it is; the full path would be cut off at its useful end.
+          sub: [trail.slice(-2).join(' › '), it.sub].filter(Boolean).join(' · ') || undefined,
+        }))
+      : [{ label: `Nothing matches “${query}”`, disabled: true, icon: '' }]);
+    resultNodes = [...panel.children];
+    menu.append(...resultNodes);
+    // The results can be taller than the menu was; keep the bottom on screen.
+    const r = menu.getBoundingClientRect();
+    if (r.bottom > window.innerHeight - 8) menu.style.top = Math.max(8, window.innerHeight - r.height - 8) + 'px';
+    highlight(0);
+  };
+
+  return (e) => {
+    if (!openMenu) return;
+    const swallow = () => { e.preventDefault(); e.stopPropagation(); };
+    if (e.key === 'Escape') {
+      swallow();
+      if (query) { query = ''; apply(); } else closeContextMenu();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      swallow();
+      highlight(active < 0 ? (e.key === 'ArrowDown' ? 0 : -1) : active + (e.key === 'ArrowDown' ? 1 : -1));
+      return;
+    }
+    if (e.key === 'Enter') {
+      const b = buttons()[active];
+      if (!b) return;
+      swallow();
+      b.click();
+      return;
+    }
+    if (e.key === 'Backspace') {
+      if (!query) return;
+      swallow();
+      query = query.slice(0, -1);
+      apply();
+      return;
+    }
+    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      swallow();
+      if (e.key === ' ' && !query) return;   // a leading space searches nothing
+      query += e.key;
+      apply();
+    }
+  };
+}
+
+/*
+ * An icon for an item that does not name one, read off what its label says
+ * it does — so every right-click menu across the app shows, at a glance,
+ * which rows delete, copy, open, run or stop something, without each of
+ * several hundred menu items having to pick its own. First match wins; a
+ * label that matches nothing gets none, so a list of logins or namespaces
+ * stays a plain list. An item that sets `icon` itself — even to '' — keeps
+ * exactly that.
+ */
+const ICON_RULES = [
+  [/^(delete|remove|uninstall|drop|kill|destroy|forget)\b/i, '\u2715'],   // ✕
+  [/^close\b/i, '\u2715'],
+  [/^split right\b/i, '\u216E'],                                          // Ⅾ, as the pane menu already uses
+  [/^split down\b/i, '\u2017'],                                           // ‗
+  [/^(copy|duplicate)\b/i, '\u29C9'],                                     // ⧉
+  [/^paste\b/i, '\u2935'],                                                // ⤵
+  [/^(rename|edit)\b/i, '\u270E'],                                        // ✎
+  [/^(log ?in|sign in)\b/i, '\u21E5'],                                    // ⇥
+  [/^(log ?out|sign out)\b/i, '\u21E4'],                                  // ⇤
+  [/^request\b/i, '\u2709'],                                              // ✉
+  [/^(ask the ai|ask ai)\b/i, '\u2726'],                                  // ✦
+  [/^(refresh|reload|re-?read|retry|reconnect|check again)\b/i, '\u27F3'],// ⟳
+  [/^(restart|rollout restart|redeploy)\b/i, '\u21BB'],                   // ↻
+  [/^(rollback|roll back|undo|revert)\b/i, '\u21B6'],                     // ↶
+  [/^(upgrade|update)\b/i, '\u21E1'],                                     // ⇡
+  [/^(stop|end|disconnect|detach|pause|cancel the)\b/i, '\u25A0'],        // ■
+  [/^(run|exec|start|test|play|launch the)\b/i, '\u25B6'],                // ▶
+  [/^(attach)\b/i, '\u21F2'],                                             // ⇲
+  [/^(debug)\b/i, '\u2731'],                                              // ✱
+  [/^(apply|build)\b/i, '\u2713'],                                        // ✓
+  [/^(install)\b/i, '\u2B07'],                                            // ⬇
+  [/^(export|save|download)\b/i, '\u2193'],                               // ↓
+  [/^(import|upload|load)\b/i, '\u2191'],                                 // ↑
+  [/^(new|add|create)\b|^\+/i, '\uFF0B'],                                // ＋
+  [/^(un)?star\b/i, '\u2605'],                                            // ★
+  [/^(un)?pin\b/i, '\u2316'],                                             // ⌖
+  [/^(watch|stop watching)\b/i, '\u25C9'],                                // ◉
+  [/^(mark|tag|label)\b/i, '\u2691'],                                     // ⚑
+  [/^(move|send to)\b/i, '\u2725'],                                       // ✥
+  [/^(sort)\b/i, '\u21C5'],                                               // ⇅
+  [/^(filter|search|find)\b/i, '\u2315'],                                 // ⌕
+  [/^(compare|diff)\b/i, '\u21C6'],                                       // ⇆
+  [/^(clear)\b/i, '\u232B'],                                              // ⌫
+  [/^(hide)\b/i, '\u25CC'],                                               // ◌
+  [/port-?forward|^forward\b/i, '\u21C4'],                                // ⇄
+  [/\blogs?\b/i, '\u2263'],                                               // ≣
+  [/\b(yaml|manifest|values)\b/i, '\u2261'],                              // ≡
+  [/^(describe|details|view|inspect|show|info)\b/i, '\u24D8'],            // ⓘ
+  [/\b(shell|terminal|console)\b/i, '\u276F'],                            // ❯
+  [/^(open|go to|jump|browse|launch)\b/i, '\u2197'],                      // ↗
+  [/^(connect)\b/i, '\u21E2'],                                            // ⇢
+  [/^(settings|preferences|configure)\b/i, '\u2699'],                     // ⚙
+  [/^(record)\b/i, '\u25CF'],                                             // ●
+  [/^(scale)\b/i, '\u21F3'],                                              // ⇳
+  [/^(cordon|drain|uncordon)\b/i, '\u2298'],                              // ⊘
+  [/^(scan)\b/i, '\u26A0'],                                               // ⚠
+  [/\bhelm\b/i, '\u2388'],                                                 // ⎈
+];
+
+function iconOf(it) {
+  if (!it || it.sep || it.heading) return '';
+  if (Object.prototype.hasOwnProperty.call(it, 'icon')) return it.icon || '';
+  const label = String(it.label || '').replace(/^[^A-Za-z+]+/, '');
+  for (const [re, glyph] of ICON_RULES) if (re.test(label)) return glyph;
+  return '';
+}
+
+/*
+ * A row that reports a setting rather than doing something — "Agent
+ * forwarding: off (from the default) ›" — split into its name and its
+ * current value, so the value can sit on the right, dimmed. Only for a row
+ * that opens a submenu of choices (the shape every such setting already has)
+ * or that names a `value` itself; an action whose label merely contains a
+ * colon is left alone.
+ */
+function settingParts(it, hasSub) {
+  const label = String(it.label ?? '');
+  if (it.value != null && it.value !== '') return { name: label, value: String(it.value) };
+  if (hasSub) {
+    const m = /^([^:]{2,48}?):\s+(.+)$/.exec(label);
+    if (m) return { name: m[1], value: shortValue(m[2]) };
+  }
+  return { name: label, value: '' };
+}
+
+/*
+ * Where a value came from, said in two words rather than a clause, so it
+ * fits beside its name: "follows the global preference (off)" and "off
+ * (from the default)" both read "off · default".
+ */
+function shortValue(v) {
+  return v
+    .replace(/^follows the global preference \(([^)]+)\)$/i, '$1 · default')
+    .replace(/^(.+?) \(from the ([\w ]+)\)$/i, '$1 · $2');
+}
+
+/*
+ * Rows that take something away — delete, remove, log out — are tinted, so
+ * they are found deliberately and not hit on the way to their neighbour. An
+ * item can say `danger: true` or `danger: false` itself.
+ */
+const DANGER_RE = /^(delete|remove|uninstall|destroy|kill|drop|log ?out|sign out)\b/i;
+function isDanger(it) {
+  if (typeof it.danger === 'boolean') return it.danger;
+  return DANGER_RE.test(String(it.label || '').replace(/^[^A-Za-z]+/, ''));
+}
+
+/*
+ * Every leaf a menu can reach, submenus included, each with the trail of
+ * headings and parents above it — what typing into an open menu searches.
+ */
+function flattenMenu(items, crumbs = []) {
+  const out = [];
+  let heading = null;
+  for (const it of items || []) {
+    if (!it || it.sep) continue;
+    if (it.heading) { heading = it.label; continue; }
+    const trail = heading ? [...crumbs, heading] : crumbs;
+    const hasSub = Array.isArray(it.submenu) && it.submenu.length;
+    if (it.onClick && !it.disabled) out.push({ it, trail });
+    if (hasSub && !it.disabled) out.push(...flattenMenu(it.submenu, [...trail, settingParts(it, true).name]));
+  }
+  return out;
 }
 
 /**
@@ -255,27 +501,47 @@ function buildMenu(items) {
    * because a menu where the labels start at two different places is harder
    * to read than one with no icons at all.
    */
-  const anyIcon = items.some((i) => i && i.icon);
+  const anyIcon = items.some((i) => iconOf(i));
+  /*
+   * Separators are held back until the next real row, so a menu never opens
+   * or ends on a rule, never shows two in a row where an optional item between
+   * them was left out \u2014 and a separator directly above a heading becomes the
+   * heading's own rule rather than a line, a gap, then a title.
+   */
+  let pendingSep = false;
+  let drawn = 0;
   for (const it of items) {
     if (!it) continue;
-    if (it.sep) { menu.append(el('div', { class: 'sep' })); continue; }
+    if (it.sep) { pendingSep = drawn > 0; continue; }
     // A heading groups the items under it; it is not clickable.
-    if (it.heading) { menu.append(el('div', { class: 'ctx-heading', text: it.label })); continue; }
+    if (it.heading) {
+      menu.append(el('div', { class: 'ctx-heading' + (drawn > 0 ? ' ruled' : ''), text: it.label }));
+      pendingSep = false;
+      drawn++;
+      continue;
+    }
+    if (pendingSep) { menu.append(el('div', { class: 'sep' })); pendingSep = false; }
+    drawn++;
 
     const hasSub = Array.isArray(it.submenu) && it.submenu.length;
+    const { name, value } = settingParts(it, hasSub);
     // `sub` is a dim second line under the label \u2014 for what identifies a
     // choice without being its name, such as a cluster's labels.
     const btn = el('button', {
-      class: (hasSub ? 'has-sub' : '') + (it.sub ? ' two-line' : ''),
+      class: (hasSub ? 'has-sub' : '') + (it.sub ? ' two-line' : '') + (isDanger(it) ? ' danger' : '')
+        + (value ? ' setting' : ''),
       disabled: it.disabled || false,
       title: it.title || null,
     },
-      anyIcon ? el('span', { class: 'ctx-icon', text: it.icon || '' }) : null,
+      anyIcon ? el('span', { class: 'ctx-icon', text: iconOf(it) }) : null,
       it.sub
         ? el('span', { class: 'ctx-lines' },
-            el('span', { text: it.label }),
+            el('span', { text: name }),
             el('span', { class: 'ctx-sub', text: it.sub }))
-        : el('span', { text: it.label }),
+        : el('span', { class: 'ctx-label', text: name }),
+      // A setting's current value, on the right and dimmed, so a row that
+      // says how something *is* reads differently from one that does something.
+      value ? el('span', { class: 'ctx-value', text: value }) : null,
       /*
        * A `?` that shows a card, not a tooltip.
        *
@@ -438,13 +704,12 @@ function onOutsidePress(e) {
   closeContextMenu();
 }
 
-function escClose(e) { if (e.key === 'Escape') closeContextMenu(); }
-
 export function closeContextMenu() {
   for (const c of document.querySelectorAll('.ctx-helpcard')) c.remove();
   if (openMenu) { openMenu.remove(); openMenu = null; }
   document.removeEventListener('mousedown', onOutsidePress, true);
-  document.removeEventListener('keydown', escClose, true);
+  if (menuKeys) document.removeEventListener('keydown', menuKeys, true);
+  menuKeys = null;
 }
 
 /* --------------------------- field helpers --------------------------- */

@@ -55,6 +55,15 @@ are looking at the thing you are asking about.
 appear grouped by cluster with their labels; SSH config hosts appear below.
 Nothing needs to be registered with the app first.
 
+**Your shell on servers.** A host's menu → *Shell style* carries your prompt,
+theme, plugins and aliases into its sessions — *This host*, *The server's
+own*, or *Follow the global setting* — and *Customise my shell style…* says
+what is taken along. Nothing is installed: the session starts with a small
+bootstrap that writes your startup files into a private temporary folder,
+starts zsh or bash with them, and removes the folder once they are read. A
+server's own Oh My Zsh or Starship is used where it has one; otherwise a
+built-in prompt in the same spirit is drawn.
+
 **Quick connect** (`⌘⌥C`) for a server that is in no inventory yet. Type
 `ubuntu@10.0.0.5`, or paste the whole `ssh -p 2222 -i key user@host` line from
 the ticket you were sent, and get three choices: **Test connect** dials once and
@@ -286,6 +295,14 @@ spend an approval on it.
   and never downloads; `.git`, `node_modules` and editor scratch files are
   ignored. Running watches are listed in the dock's **Watch** panel, and stop
   there or when the session closes.
+- **Edit / preview** opens a file — on a server, in a pod, or on this
+  machine — in ServerLife's own editor: highlighting by file type (YAML,
+  shell, Python, JSON, TOML, nginx, Dockerfile, INI and systemd units, SQL,
+  Go, Ruby, Lua, XML/HTML, CSS, diffs), **find and replace** (`⌘F`, with
+  regex, match case and whole word), **go to line** (`⌘L`), a wrap toggle, and
+  **Standard, Vim or Emacs keys**, chosen on the editor's bar and remembered.
+  `⌘S` saves — `:w` too, in Vim — and closing with changes not saved asks
+  first.
 - **Edit in my editor…** downloads a remote file, opens it in whatever this
   machine uses for that type — or the editor named in Settings — and uploads
   **every save** until you stop it. The local copy is temporary and is removed
@@ -1451,6 +1468,10 @@ sshd will silently ignore.
     `node/d68f45ed-cbe5-433b-9eab-f8400966da4f`, resolved through
     `tsh request search`; the raw id stays in the tooltip.
   - **Requestable roles** come from `tsh request search --roles` as a checklist.
+  - **Specific logins on a node** — Teleport 19: a node in the request can ask
+    for chosen logins (`root`, `deploy`) rather than whatever the granting
+    role allows, sent as `…?logins=root`. Offered only where this tsh's
+    `request create` understands it.
   - **Timing.** Say when access takes effect (defaults to now), when the
     request expires unreviewed, how long access lasts once approved, and when
     the elevated certificate ends — `--assume-start-time`, `--request-ttl`,
@@ -1496,7 +1517,10 @@ sshd will silently ignore.
   — a logged-in Kubernetes cluster's own right-click menu has the same thing,
   *Recorded sessions for this cluster…*, beside *Active sessions on this
   cluster…*. Each row shows node, user, login, duration and time. **Play** replays it in a
-  tab via `tsh play`; **Web UI** opens it in Teleport.
+  tab via `tsh play`; **Web UI** opens it in Teleport. **Video…** saves a
+  desktop session (RDP or X11) as a video file with `tsh recordings export`
+  — Teleport exports video for desktop sessions only — and **Transcript…**
+  saves what an SSH session showed as a text file.
   - **Interactive sessions only, by default.** A cluster's recording list is
     mostly `exec` records — every scripted command, every health check — and
     none of them have anything to replay. They are filtered out, the count of
@@ -2841,7 +2865,11 @@ verified against AWS's published test vectors.
 
 Teleport **Applications** — HTTP apps, TCP apps, and the Azure/GCP/AWS cloud
 CLI apps — listed and acted on, the same way SSH hosts and Kubernetes
-clusters already are.
+clusters already are. **MCP server apps** too: *Copy client config (JSON)*
+gives the `mcpServers` entry `tsh mcp config` would write, for any assistant,
+and an MCP server that asks for its own sign-in has *MCP sign-in* (`tsh mcp
+login`) and sign-out. **Apps pane** opens every app on a cluster in a pane
+of its own, with sorting and cards.
 
 - **SSH / K8s / Apps / DB — four independent switches**, not a single
   choice. Above the host list, each of **SSH**, **K8s**, **Apps** and
@@ -3311,6 +3339,13 @@ you allow it each time — type into one.
   nothing selected, for what is on screen — or a host in the list. It is put
   into the assistant's input, with where it came from, for you to add the
   question before it goes.
+- **Give it files.** Drop files on the panel — from Finder or the desktop,
+  or straight from ServerLife's file lists — or right-click a file → *Send to
+  the AI*. Their paths go into the assistant's input, for your question to
+  follow; a file on a server or in a pod is fetched first into the
+  assistant's folder, under `attachments/<host>/`. **📎** in the header lists
+  what this assistant has been given — give one again, show it in Finder, or
+  copy its path.
 - **Prompts** in the panel's header: questions you ask often, sent to the
   assistant on show. Three are there to start from; add, change or remove
   them.

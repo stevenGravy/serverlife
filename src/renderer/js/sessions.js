@@ -1638,15 +1638,14 @@ async function connectPane(pane, opts = {}) {
      * so this cannot be diagnosed from the error alone. Offer both remedies
      * rather than guessing and marking the host wrongly.
      */
+    /*
+     * Not marked as needing MFA here. A failed connection is not proof of it
+     * — a wrong login, an expired certificate or a node that is simply down
+     * fail the same way — and a host marked wrongly goes through `tsh` with
+     * an MFA prompt from then on. It is marked when the person chooses an MFA
+     * connection (Reopen with MFA, Open with MFA) or marks it by hand.
+     */
     const authFailed = / \[mfa\]$/.test(e.message);
-    // So the next attempt — a split, a reconnect, a run-command — goes
-    // straight to `tsh` instead of failing the shared path first, same as
-    // choosing "Mark as needing MFA" by hand already does.
-    if (authFailed && conn?.type === 'teleport' && conn.hostId) {
-      import('./sidebar.js')
-        .then(({ setMfaHost }) => setMfaHost({ id: conn.hostId, name: conn.label }, true))
-        .catch(() => {});
-    }
     /*
      * A rebuilt box, a reimaged VM, a container recreated from scratch — ssh
      * refuses outright rather than retrying, and there is nothing to guess:
@@ -1717,7 +1716,17 @@ async function startRemoteTerm(pane) {
   const cols = pane.view.cols || 100;
   const rows = pane.view.rows || 30;
   const termId = uid('term');
-  await window.api.term.open(pane.connId, { id: termId, cols, rows, env: pane.kubeEnv });
+  // Your shell style, where this host gets it (sidebar.shellStyleFor): the
+  // session starts with it rather than with the server's bare shell.
+  let shellStyle = null;
+  try {
+    const hostId = state.getConnection(pane.connId)?.hostId;
+    if (hostId) {
+      const sidebar = await import('./sidebar.js');
+      shellStyle = sidebar.shellStyleFor(sidebar.hostById(hostId));
+    }
+  } catch { /* the plain shell, then */ }
+  await window.api.term.open(pane.connId, { id: termId, cols, rows, env: pane.kubeEnv, shellStyle });
   pane.termId = termId;
   syncPtySize(pane);
   pane.view.focus();
@@ -2147,6 +2156,9 @@ export async function reopenWithMfa(pane) {
   closePane(pane.id, { animate: false });
   const tab = state.getTab(tabId);
   if (tab) closeTab(tabId);
+  // Choosing an MFA connection is what marks the host — not the failure before it.
+  const { isMfaHost, setMfaHost } = await import('./sidebar.js');
+  if (host.type === 'teleport' && !isMfaHost(host.id)) setMfaHost(host, true).catch(() => {});
   await openHost(host, {
     login: login || undefined,
     transport: 'tsh',

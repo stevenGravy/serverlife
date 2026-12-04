@@ -653,6 +653,8 @@ input, textarea, select { font-family: inherit; font-size: inherit; color: inher
  * are showing, or the icon and name touch with has-tags off.
  */
 .apps-row .sb-line { display: flex; align-items: center; gap: 7px; }
+/* Database rows had no line layout of their own: the protocol glyph ran into the name ("POagentic-demo-db"). */
+.db-item-row .sb-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .sb-tags { display: flex; flex-wrap: wrap; gap: 3px; padding-left: 26px; }
 
 .chip {
@@ -1804,6 +1806,48 @@ input, textarea, select { font-family: inherit; font-size: inherit; color: inher
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
 }
 .ctxmenu button:hover .ctx-sub { color: rgba(255,255,255,.72); }
+
+/*
+ * Telling the parts of a long menu apart.
+ *
+ * Section headings are a step brighter than the muted text around them and
+ * carry their own rule, so a menu reads as named groups rather than one
+ * column; separators get room on either side; a setting's current value sits
+ * dimmed on the right; rows that take something away are tinted; and the
+ * row reached with the arrow keys is lit the same as a hovered one.
+ */
+.ctxmenu .ctx-heading {
+  padding: 6px 10px 3px; font-size: 9.5px; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim);
+}
+.ctxmenu .ctx-heading.ruled { border-top: 1px solid var(--border); margin-top: 5px; padding-top: 8px; }
+.ctxmenu .sep { margin: 5px 6px; }
+.ctxmenu .ctx-label { min-width: 0; }
+.ctxmenu .ctx-value {
+  margin-left: auto; padding-left: 16px; max-width: 46%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: var(--muted);
+}
+.ctxmenu .ctx-value ~ .key { margin-left: 6px; }
+.ctxmenu button:hover .ctx-value, .ctxmenu button.kbd .ctx-value { color: rgba(255,255,255,.75); }
+.ctxmenu button.danger, .ctxmenu button.danger .ctx-icon { color: var(--red); }
+.ctxmenu button.danger:hover, .ctxmenu button.danger.kbd { background: color-mix(in srgb, var(--red) 70%, transparent); color: #fff; }
+.ctxmenu button.danger:hover .ctx-icon, .ctxmenu button.danger.kbd .ctx-icon { color: #fff; }
+.ctxmenu button.kbd { background: var(--accent-dim); color: #fff; }
+.ctxmenu button.kbd .ctx-icon, .ctxmenu button.kbd .key { color: rgba(255,255,255,.85); }
+.ctxmenu .ctx-find {
+  position: sticky; top: -4px; z-index: 1;
+  display: flex; align-items: center; gap: 6px;
+  margin: -4px -4px 4px; padding: 6px 12px 5px;
+  background: var(--panel-3); border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--muted);
+}
+.ctxmenu .ctx-find.hidden { display: none; }
+.ctxmenu .ctx-find-q { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctxmenu .ctx-find.active .ctx-find-q { color: var(--text); font-family: var(--mono); }
+.ctxmenu .ctx-find.active .ctx-find-icon { color: var(--accent); }
+.ctxmenu .ctx-find-keys { font-size: 10px; opacity: .7; letter-spacing: .05em; }
+.ctxmenu .ctx-find.active ~ button .ctx-sub { max-width: 340px; }
 
 /* ---------------- Scrollbars ---------------- */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -3481,6 +3525,22 @@ input, textarea, select { font-family: inherit; font-size: inherit; color: inher
 .hp-head .name { font-weight: 600; }
 .hp-head .count { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .hp-head.unfiled .name { color: var(--muted); font-weight: 500; }
+/* Which logins a requested server is asked for (Teleport 19 inline constraints). */
+.chip .chip-logins {
+  margin-left: 4px; padding: 0 6px; border-radius: 9px; font-size: 10.5px; line-height: 16px;
+  border: 1px dashed var(--border); background: transparent; color: var(--muted); cursor: pointer;
+}
+.chip .chip-logins:hover { color: var(--text); border-color: var(--accent); }
+.chip .chip-logins.set { border-style: solid; border-color: var(--accent); color: var(--text); }
+/* A cluster's apps and databases, below its hosts in the hosts pane. */
+.hp-res { margin-top: 6px; }
+.hp-res-head { border-top: 1px solid var(--border); padding-top: 8px; }
+.hp-res-head .ghost-btn { margin-left: auto; }
+.hp-res-empty { padding: 6px 12px 10px 30px; color: var(--muted); font-size: 12px; }
+.hp-res .ap-list, .hp-res .ap-cards { padding: 0 4px 0 22px; }
+/* The pane has the width the sidebar lacks: room for the whole placeholder. */
+.hp-res .db-item-row input[type=text] { width: 160px !important; }
+.hp-res .db-item-row { padding: 3px 0; }
 .hp-head .tag.rule {
   font-size: 9px; padding: 0 4px; border-radius: 3px;
   background: var(--panel-3); color: var(--muted);
@@ -4351,3 +4411,6 @@ input.needed, textarea.needed {
 .cloud-helper .helper-sec .chev { font-size: 8px; width: 9px; }
 .cloud-helper .helper-sec .count { margin-left: auto; font-weight: 400; }
 .cloud-helper .helper-cmd { display: block; width: 100%; text-align: left; margin: 0 0 2px 14px; width: calc(100% - 14px); }
+/* Files dragged over the AI panel (ai.js): where they will go. */
+#ai-panel.ai-drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
+#ai-panel .ai-attached { font-size: 11px; }

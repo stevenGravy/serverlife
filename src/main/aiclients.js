@@ -129,12 +129,26 @@ const tomlTable = (obj) => `{ ${Object.entries(obj).map(([k, v]) => `${k} = ${to
  * The arguments and environment that give a client the MCP server for this
  * session. `files` are written before launch (OpenCode's config).
  */
-function mcpFor(clientId, spec, { tmpDir = os.tmpdir() } = {}) {
+/*
+ * Teleport MCP apps the person chose to give assistants (`tsh mcp config`
+ * entries, keyed by the name tsh gave them) alongside ServerLife's own. A
+ * stdio entry is a command; an HTTP one a url — each client is given them
+ * in its own dialect, and one a client cannot take is left out rather than
+ * written in a shape it would reject.
+ */
+const isStdio = (d) => !!d?.command;
+
+function mcpFor(clientId, spec, { tmpDir = os.tmpdir(), extra = {} } = {}) {
   const { command, args, env } = spec;
+  const others = Object.entries(extra || {}).filter(([name, d]) => name && name !== SERVER && d && typeof d === 'object');
+  const local = (d) => ({ command: d.command, args: d.args || [], ...(d.env ? { env: d.env } : {}) });
   switch (clientId) {
     case 'claude':
       return {
-        args: ['--mcp-config', JSON.stringify({ mcpServers: { [SERVER]: { command, args, env } } })],
+        args: ['--mcp-config', JSON.stringify({ mcpServers: {
+          [SERVER]: { command, args, env },
+          ...Object.fromEntries(others.map(([n, d]) => [n, isStdio(d) ? local(d) : d])),
+        } })],
         env: {},
       };
     case 'codex':
@@ -143,13 +157,27 @@ function mcpFor(clientId, spec, { tmpDir = os.tmpdir() } = {}) {
           '-c', `mcp_servers.${SERVER}.command=${tomlStr(command)}`,
           '-c', `mcp_servers.${SERVER}.args=[${args.map(tomlStr).join(', ')}]`,
           '-c', `mcp_servers.${SERVER}.env=${tomlTable(env)}`,
+          // Codex's -c overrides take stdio servers; a bare HTTP entry is left out.
+          ...others.filter(([, d]) => isStdio(d)).flatMap(([n, d]) => {
+            const key = n.replace(/[^\w-]/g, '_');
+            return [
+              '-c', `mcp_servers.${key}.command=${tomlStr(d.command)}`,
+              '-c', `mcp_servers.${key}.args=[${(d.args || []).map(tomlStr).join(', ')}]`,
+              ...(d.env && Object.keys(d.env).length ? ['-c', `mcp_servers.${key}.env=${tomlTable(d.env)}`] : []),
+            ];
+          }),
         ],
         env: {},
       };
     case 'copilot':
       return {
         args: ['--additional-mcp-config', JSON.stringify({
-          mcpServers: { [SERVER]: { type: 'local', command, args, env, tools: ['*'] } },
+          mcpServers: {
+            [SERVER]: { type: 'local', command, args, env, tools: ['*'] },
+            ...Object.fromEntries(others.map(([n, d]) => [n, isStdio(d)
+              ? { type: 'local', ...local(d), tools: ['*'] }
+              : { type: d.type || 'http', url: d.url, ...(d.headers ? { headers: d.headers } : {}), tools: ['*'] }])),
+          },
         })],
         env: {},
       };
@@ -157,7 +185,12 @@ function mcpFor(clientId, spec, { tmpDir = os.tmpdir() } = {}) {
       const file = path.join(tmpDir, 'serverlife-opencode.json');
       const config = {
         $schema: 'https://opencode.ai/config.json',
-        mcp: { [SERVER]: { type: 'local', command: [command, ...args], environment: env, enabled: true } },
+        mcp: {
+          [SERVER]: { type: 'local', command: [command, ...args], environment: env, enabled: true },
+          ...Object.fromEntries(others.map(([n, d]) => [n, isStdio(d)
+            ? { type: 'local', command: [d.command, ...(d.args || [])], ...(d.env ? { environment: d.env } : {}), enabled: true }
+            : { type: 'remote', url: d.url, ...(d.headers ? { headers: d.headers } : {}), enabled: true }])),
+        },
       };
       return { args: [], env: { OPENCODE_CONFIG: file }, files: [[file, JSON.stringify(config, null, 2)]] };
     }
@@ -165,7 +198,10 @@ function mcpFor(clientId, spec, { tmpDir = os.tmpdir() } = {}) {
       // A tool of the person's own that names a flag for MCP config.
       const c = byId(clientId);
       if (c?.custom && c.mcpFlag) {
-        return { args: [c.mcpFlag, JSON.stringify({ mcpServers: { [SERVER]: { command, args, env } } })], env: {} };
+        return { args: [c.mcpFlag, JSON.stringify({ mcpServers: {
+          [SERVER]: { command, args, env },
+          ...Object.fromEntries(others.map(([n, d]) => [n, isStdio(d) ? local(d) : d])),
+        } })], env: {} };
       }
       // Pi and Gemini read only their own config: see registerCommand.
       return { args: [], env: {} };
@@ -239,11 +275,11 @@ function withLauncher(clientId, argv, launcher) {
 function launch(clientId, {
   spec = null, launcher = null, shell = process.env.SHELL || '/bin/zsh',
   platform = process.platform, tmpDir, model = '', extraArgs = '', recipeArgs = [],
-  resume = '', name = '',
+  resume = '', name = '', extraMcp = {},
 } = {}) {
   const c = byId(clientId);
   if (!c) throw new Error(`Unknown assistant: ${clientId}`);
-  const mcp = spec ? mcpFor(clientId, spec, { tmpDir }) : { args: [], env: {} };
+  const mcp = spec ? mcpFor(clientId, spec, { tmpDir, extra: extraMcp }) : { args: [], env: {} };
   /*
    * A model chosen for this tool goes on its own model flag — which also
    * keeps a tool from guessing a provider from whatever credentials happen

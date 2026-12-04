@@ -2837,30 +2837,13 @@ export class Explorer {
     try { read = await window.api.local.readText(entry.path); }
     catch (e) { return toast(e.message, 'error'); }
 
-    const area = el('textarea', {
-      style: 'width:100%;height:52vh;font-family:var(--mono);font-size:12px;line-height:1.45',
-      spellcheck: 'false',
+    // A real editor — highlighting, find and replace, Vim or Emacs keys (fileeditor.js).
+    const { openFileEditor } = await import('./fileeditor.js');
+    const changed = await openFileEditor({
+      name: entry.name, path: entry.path, content: read.text,
+      save: (text) => window.api.local.writeText(entry.path, text),
     });
-    area.value = read.text;
-
-    await modal({
-      title: entry.name, subtitle: entry.path, width: 'min(920px, 94vw)',
-      render: (body) => { body.append(area); },
-      buttons: [
-        { label: 'Close', value: false },
-        {
-          label: 'Save', class: 'primary-btn',
-          onClick: async ({ close }) => {
-            try {
-              await window.api.local.writeText(entry.path, area.value);
-              status('Saved ' + entry.name);
-              close(true);
-              this.refresh();
-            } catch (e) { toast(e.message, 'error'); }
-          },
-        },
-      ],
-    });
+    if (changed) this.refresh();
   }
 
   async edit(entry) {
@@ -2872,37 +2855,22 @@ export class Explorer {
         : await window.api.sftp.readFile(this.connId, entry.path);
     } catch (e) { return toast(e.message, 'error'); }
 
-    const area = el('textarea', {
-      style: 'width:100%;height:52vh;font-family:var(--mono);font-size:12px;line-height:1.45',
-      spellcheck: 'false',
-    });
-    area.value = content;
     const connId = this.connId;
     const kubeSpec = this.source.kubeSpec;
-
-    await modal({
-      title: entry.name, subtitle: entry.path, width: 'min(920px, 94vw)',
-      render: (body) => { body.append(area); },
-      buttons: [
-        { label: 'Close', value: false },
-        {
-          label: 'Save', class: 'primary-btn',
-          onClick: async ({ close }) => {
-            try {
-              if (kube) {
-                const r = await window.api.kube.writeFile({ spec: kubeSpec, path: entry.path, data: b64FromText(area.value) });
-                if (!r.ok) throw new Error(r.error || 'kubectl cp failed');
-              } else {
-                await window.api.sftp.writeFile(connId, entry.path, area.value);
-              }
-              status('Saved ' + entry.name);
-              close(true);
-              this.refresh();
-            } catch (e) { toast(e.message, 'error'); }
-          },
-        },
-      ],
+    // A real editor — highlighting, find and replace, Vim or Emacs keys (fileeditor.js).
+    const { openFileEditor } = await import('./fileeditor.js');
+    const changed = await openFileEditor({
+      name: entry.name, path: entry.path, content,
+      save: async (text) => {
+        if (kube) {
+          const r = await window.api.kube.writeFile({ spec: kubeSpec, path: entry.path, data: b64FromText(text) });
+          if (!r.ok) throw new Error(r.error || 'kubectl cp failed');
+        } else {
+          await window.api.sftp.writeFile(connId, entry.path, text);
+        }
+      },
     });
+    if (changed) this.refresh();
   }
 
   async _kubeReadOrThrow(path) {
@@ -3528,6 +3496,16 @@ export class Explorer {
         submenu: openWithMenu(entry),
       } : null,
       entry && !isDir(entry) && !local ? { label: 'Edit / preview', icon: '\u270E', onClick: () => this.edit(entry) } : null,
+      // The chosen files, or this one — fetched first if they are on a server or in a pod (ai.js).
+      entry && !isDir(entry) && this.source.kind !== 's3' ? {
+        label: (sel.length > 1 && sel.some((x) => x.path === entry.path)) ? `Send ${sel.filter((x) => !isDir(x)).length} files to the AI` : 'Send to the AI', icon: '\u2726',
+        title: 'Give it to the assistant — its path in the assistant\u2019s input, for your question to follow',
+        onClick: async () => {
+          const ai = await import('./ai.js');
+          const chosen = sel.length > 1 && sel.some((x) => x.path === entry.path) ? sel : [entry];
+          await ai.giveFilesToAi(ai.itemsFromExplorer(this, chosen));
+        },
+      } : null,
       // The same file in whatever you actually edit in, with every save going
       // back up — the reason a second tool usually stays installed.
       entry && !isDir(entry) && !local ? {

@@ -51,6 +51,7 @@ const COMMANDS = [
   ['Command snippets…', 'snippet saved commands', 'snippets'],
   ['Run a macro…', 'macro', 'run-macro'],
   ['SSH keys…', 'agent keys identity', 'keys'],
+  ['My shell on servers…', 'oh my zsh ohmyzsh zsh bash prompt theme starship powerlevel10k p10k dotfiles aliases personal style', 'shell-style'],
   ['Network and certificate tools…', 'ping port dns trace network certificate cert ssh jwt spiffe svid subnet cidr url decode', 'nettools'],
   ['Cluster info', 'teleport cluster network', 'cluster-info'],
   ['S3 buckets…', 'aws s3 bucket', 's3'],

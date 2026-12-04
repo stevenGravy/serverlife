@@ -50,8 +50,11 @@ export async function ensureConnection(host, login, { fresh = false } = {}) {
      * retry once, and remember it so the next run goes straight to `tsh`.
      */
     if (known || host.type !== 'teleport' || !/\[mfa\]\s*$/.test(e.message || '')) throw e;
+    // Remembered only if going through tsh actually worked — a failure on its
+    // own proves nothing (a wrong login and a down node fail the same way).
+    const r = await dial(true);
     setMfaHost(host, true).catch(() => {});
-    return dial(true);
+    return r;
   }
 
   async function dial(mfa) {

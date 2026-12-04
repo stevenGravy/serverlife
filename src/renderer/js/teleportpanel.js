@@ -1948,9 +1948,23 @@ async function rememberReasonRequired(p) {
   state.settings = await window.api.settings.set({ reasonRequired: map });
 }
 
+/*
+ * A node can be asked for with particular logins (Teleport 19's inline
+ * constraints, "/main/node/<uuid>?logins=root"), rather than whatever the
+ * role that grants it allows — the difference between "I need root on db-1"
+ * and "I need db-1". Only offered when this tsh understands it.
+ */
+const isNodeResource = (r) => r?.kind === 'node' || /\/node\/[^/?]+$/.test(r?.id || '');
+function requestResourceId(r) {
+  const logins = (r.logins || []).map((l) => String(l).trim()).filter(Boolean);
+  if (!logins.length || !isNodeResource(r)) return r.id;
+  return `${r.id}?logins=${logins.map((l) => l.replace(/\\/g, '\\\\').replace(/,/g, '\\,')).join(',')}`;
+}
+
 async function openCreateRequest(p, prefill = {}) {
   let roles = [...(prefill.roles || [])];
-  let resources = [...(prefill.resources || [])];
+  let resources = [...(prefill.resources || [])].map((r) => ({ ...r }));
+  const caps = await window.api.teleport.requestCaps().catch(() => ({}));
   let templateId = prefill.id || null;
   // Room for a real explanation — a ticket, what is broken, for how long —
   // and taller by dragging its corner; a reviewer reads all of it.
@@ -2224,9 +2238,31 @@ async function openCreateRequest(p, prefill = {}) {
       return;
     }
     for (const r of resources) {
-      resBox.append(el('span', { class: 'chip on', title: r.id },
+      const logins = r.logins || [];
+      resBox.append(el('span', { class: 'chip on', title: requestResourceId(r) },
         el('span', { class: 'k', text: r.kind }),
         el('span', { class: 'v', text: r.name || r.id }),
+        caps.loginConstraints && isNodeResource(r) ? el('button', {
+          class: 'chip-logins' + (logins.length ? ' set' : ''),
+          text: logins.length ? `as ${logins.join(', ')}` : 'any login',
+          title: logins.length
+            ? `Asking for ${logins.join(', ')} only — click to change`
+            : 'Ask for particular logins on this server, not whatever the granting role allows',
+          onClick: async (e) => {
+            e.stopPropagation();
+            const known = [...new Set([...(p.logins || []), 'root', 'ubuntu', 'ec2-user'])];
+            const v = await prompt({
+              title: `Logins on ${r.name || 'this server'}`,
+              label: `Comma separated. Empty asks for whatever the granting role allows. Yours on ${p.cluster || p.proxy}: ${(p.logins || []).join(', ') || 'none yet'}.`,
+              value: logins.join(', '),
+              placeholder: known.slice(0, 4).join(', '),
+              confirmLabel: 'Use these',
+            });
+            if (v === null || v === undefined) return;
+            r.logins = String(v).split(',').map((x) => x.trim()).filter(Boolean);
+            renderResources();
+          },
+        }) : null,
         el('button', {
           class: 'chip-x', title: 'Remove', text: '×',
           onClick: () => { resources = resources.filter((x) => x.id !== r.id); renderResources(); },
@@ -2255,7 +2291,7 @@ async function openCreateRequest(p, prefill = {}) {
       proxy: p.proxy,
       home: p.homeDir,
       roles: cur.roles,
-      resources: cur.resources.map((r) => r.id),
+      resources: cur.resources.map(requestResourceId),
       reason: cur.reason,
       reviewers: cur.reviewers,
       requestTtl: cur.requestTtl,
@@ -2419,7 +2455,7 @@ async function openCreateRequest(p, prefill = {}) {
             proxy: p.proxy,
             home: p.homeDir,
             roles: cur.roles,
-            resources: cur.resources.map((r) => r.id),
+            resources: cur.resources.map(requestResourceId),
             reason: cur.reason,
             reviewers: cur.reviewers,
             requestTtl: cur.requestTtl,

@@ -1100,7 +1100,7 @@ class Connection extends EventEmitter {
   }
 
   /** Open an interactive shell (or run a command) over the mux. */
-  async openTerminal({ id, cols = 100, rows = 30, command = null, env = null }) {
+  async openTerminal({ id, cols = 100, rows = 30, command = null, env = null, tty = false }) {
     await this.connect();
     const isBeam = this.transport === 'beam';
     const useTsh = this.transport === 'tsh' || isBeam;
@@ -1114,7 +1114,8 @@ class Connection extends EventEmitter {
     const args = isBeam
       ? this.beamArgs(command)
       : useTsh
-      ? this.tshArgs(noShell ? ['-N'] : [], command)
+      // tsh only allocates a terminal for a command when asked (-t); ssh gets -tt below either way.
+      ? this.tshArgs([...(noShell ? ['-N'] : []), ...(command && tty ? ['-t'] : [])], command)
       : (() => {
           const a = this.sshArgs([...this.x11Args(), ...this.featureArgs(), ...this.optionArgs({ session: true }), ...(noShell ? ['-N'] : []), '-tt', this.target]);
           if (command) a.push(command);

@@ -382,7 +382,7 @@ async function renderRecordings(node) {
             : null,
           !r.playable ? el('span', { class: 'tag', style: 'margin-left:5px;color:var(--amber)', text: 'not recorded' }) : null),
         el('div', { class: 'pmeta', text: [
-          `${r.user} → ${r.login}`,
+          r.login ? `${r.user} → ${r.login}` : r.user,
           r.durationMs !== null && r.durationMs !== undefined ? fmtDuration(r.durationMs) : '',
           (r.sid || '').slice(0, 8),
         ].filter(Boolean).join('  ·  ') }),
@@ -399,10 +399,14 @@ async function renderRecordings(node) {
       el('button', {
         class: 'ghost-btn sm',
         text: 'Play',
-        disabled: r.playable === false,
-        title: r.playable === false ? 'This session was not recorded' : 'Replay in a local tab',
+        // tsh replays a terminal; a desktop session is watched in the web UI,
+        // or saved as a video beside it.
+        disabled: r.playable === false || r.proto === 'desktop',
+        title: r.playable === false ? 'This session was not recorded'
+          : r.proto === 'desktop' ? 'A desktop session plays in the Web UI — or save it as a video' : 'Replay in a local tab',
         onClick: () => playRecording(r),
       }),
+      saveButton(r),
       el('button', {
         class: 'ghost-btn sm',
         text: 'Web UI',
@@ -421,6 +425,56 @@ async function renderRecordings(node) {
     listWrap.append(el('div', { class: 'hint', style: 'margin-top:8px', text: notes.join(' ') }));
   }
   listWrap.append(sidLookup(filterText) || el('span'));
+}
+
+/*
+ * Taking a recording away: a desktop session as a video file (`tsh
+ * recordings export` — MP4 where ffmpeg is installed, AVI where it is not),
+ * any terminal session as its transcript. Teleport has no video form for a
+ * terminal recording; Play replays one.
+ */
+function saveButton(r) {
+  const proxy = r.proxy || recordingsProxy;
+  const home = r.home || recordingsHome;
+  if (r.proto === 'desktop') {
+    const btn = el('button', {
+      class: 'ghost-btn sm', text: 'Video…',
+      disabled: r.video === false || null,
+      title: r.video === false ? 'This session was not recorded' : 'Save this desktop session as a video file',
+      onClick: async () => {
+        const info = await window.api.recordings.videoInfo();
+        btn.disabled = true;
+        btn.textContent = 'Exporting…';
+        status(`Exporting ${r.node || 'the session'} as ${info.ext.toUpperCase()}${info.ffmpeg ? '' : ' (install ffmpeg for MP4)'} — this takes a while`, 0);
+        try {
+          const out = await window.api.recordings.exportVideo(r.sid, { proxy, home, node: r.node, startedAt: r.startedAt });
+          status('');
+          if (!out) return;
+          if (!out.ok) { toast(`Video export failed: ${out.error}`, 'error', 9000); return; }
+          const show = await confirm({ title: 'Video saved', message: out.path, confirmLabel: 'Show in folder' });
+          if (show) window.api.local.reveal(out.path);
+        } catch (e) {
+          status('');
+          toast(e.message, 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Video…';
+        }
+      },
+    });
+    return btn;
+  }
+  return el('button', {
+    class: 'ghost-btn sm', text: 'Transcript…',
+    disabled: r.playable === false || null,
+    title: 'Save what this session showed as a text file — Teleport exports video for desktop sessions only',
+    onClick: async () => {
+      try {
+        const out = await window.api.recordings.saveTranscript(r.sid, { proxy, home, cluster: r.cluster, node: r.node, startedAt: r.startedAt });
+        if (out) status(`Saved ${out.path}`);
+      } catch (e) { toast(e.message, 'error'); }
+    },
+  });
 }
 
 /** What a saved note keeps about the session it belongs to. */
