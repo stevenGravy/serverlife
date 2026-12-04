@@ -11,11 +11,13 @@ tagged `v<version>`.
 
 ---
 
-## [0.43.0] — 2026-12-04
+## [0.43.1] — 2026-12-04
 
 Your own shell on servers, nothing installed; a real file editor with Vim
 or Emacs keys; files dropped on the AI; Teleport 19's specific logins, MCP
 apps and desktop recordings as video; and an icon on every right-click.
+(0.43.0 was tagged but never published — its builds could not run their
+tests — so its changes ship here.)
 
 ### Added
 
@@ -56,6 +58,16 @@ apps and desktop recordings as video; and an icon on every right-click.
   then on. Now it is marked only when you choose an MFA connection (*Open
   with MFA*, *Reopen with MFA*) or mark it yourself — or when a command that
   failed the usual way then worked through tsh.
+- **Release checks could not start when Teleport was mid-release**: the
+  newest Teleport 18 was listed before its download existed, and every
+  integration job failed building its test cluster. They now use the newest
+  release that can actually be fetched.
+
+---
+
+## [0.43.0] — 2026-12-04
+
+Tagged but not published; its changes are in 0.43.1.
 
 ---
 

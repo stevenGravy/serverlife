@@ -17,11 +17,23 @@ set -euo pipefail
 count=${COUNT:-2}
 repo=https://apt.releases.teleport.dev/ubuntu/dists/noble/stable
 
+# The newest patch on a major whose tarball can actually be downloaded.
+#
+# The apt index lists a release before its tarball is on the CDN: 18.11.15
+# was in the index while cdn.teleport.dev answered 404 for it, and every
+# integration job built against it failed downloading Teleport before a
+# single test ran. So the newest few are checked, newest first, and the
+# first one the image can fetch is the one used.
+cdn=https://cdn.teleport.dev
 latest_in() {
-  curl -fsS "$repo/v$1/binary-amd64/Packages" 2>/dev/null \
-    | awk '/^Package: teleport$/ { p = 1; next } /^Package:/ { p = 0 } p && /^Version:/ { print $2 }' \
-    | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
-    | sort -V | tail -1
+  local v
+  for v in $(curl -fsS "$repo/v$1/binary-amd64/Packages" 2>/dev/null \
+      | awk '/^Package: teleport$/ { p = 1; next } /^Package:/ { p = 0 } p && /^Version:/ { print $2 }' \
+      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+      | sort -V -r -u | head -5); do
+    if curl -fsI -o /dev/null "$cdn/teleport-v${v}-linux-amd64-bin.tar.gz" 2>/dev/null; then echo "$v"; return 0; fi
+  done
+  return 1
 }
 
 # Walk up from a major known to exist until two in a row are missing, so a
