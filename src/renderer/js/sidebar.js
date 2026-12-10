@@ -8,6 +8,7 @@ import { decodeMenu } from './nettools.js';
 import { state, tpKey } from './state.js';
 import { $, $$, el, clear, debounce, HOST_COLORS, colorCss, fmtDuration } from './util.js';
 import { toast, status, contextMenu, modal, prompt, confirm, field, textInput, select } from './ui.js';
+import { dbDefaults, tunnelUrl, tunnelClient, TUNNEL_HOST } from './dbconnect.js';
 import { openHost, splitActivePane, openLocalShell, sendToPane, refreshPaneTitles, registerSidebarHelpers } from './sessions.js';
 import { sshOptionsMenu } from './sshoptions.js';
 import { openProfileEditor } from './profiles.js';
@@ -6841,32 +6842,148 @@ async function openCloudDiscoveryPanel(app, profile) {
  * cache with no cluster proxy needed, so this list works regardless of
  * which cluster's menu it was opened from.
  */
-/** A database Teleport knows about — `tsh db connect` only, no schema browser; see DATABASE_ACCESS_ROADMAP.md. */
+/** A database Teleport knows about — `tsh db connect` in a pane, for a protocol with no client of ours to open on a tunnel. */
 async function openDbConnect(db, profile, dbUser = '', dbNameParam = '') {
+  const args = ['db', 'connect', db.name];
+  if (profile.proxy) args.push('--proxy=' + profile.proxy);
+  // Teleport has no way to know which database user actually exists on a
+  // self-hosted backend — its RBAC "allowed users" is a grant list, often
+  // wildcarded, not an account directory — so without this `tsh` either
+  // refuses outright or guesses wrong. The row's own input fields are the
+  // only place that answer can honestly come from.
+  if (dbUser) args.push('--db-user=' + dbUser);
+  if (dbNameParam) args.push('--db-name=' + dbNameParam);
+  return openDbPane(db, 'tsh', args, dbUser ? `Connecting to ${db.name} as ${dbUser}…` : `Connecting to ${db.name}…`);
+}
+
+/** A terminal pane running `command` for this database, titled and tagged as one. */
+async function openDbPane(db, command, args, statusText) {
   try {
-    const args = ['db', 'connect', db.name];
-    if (profile.proxy) args.push('--proxy=' + profile.proxy);
-    // Teleport has no way to know which database user actually exists on a
-    // self-hosted backend — its RBAC "allowed users" is a grant list, often
-    // wildcarded, not an account directory — so without this `tsh` either
-    // refuses outright or guesses wrong. The row's own input fields are the
-    // only place that answer can honestly come from.
-    if (dbUser) args.push('--db-user=' + dbUser);
-    if (dbNameParam) args.push('--db-name=' + dbNameParam);
     const title = `DB — ${db.name}`;
     const pane = state.activePane
-      ? await splitActivePane('right', { local: true, command: 'tsh', args, title, explorer: false })
-      : await openLocalShell(null, { command: 'tsh', args, title, explorer: false });
+      ? await splitActivePane('right', { local: true, command, args, title, explorer: false })
+      : await openLocalShell(null, { command, args, title, explorer: false });
     // Without this, paneTitle() (sessions.js) has no way to tell this pane
     // apart from a plain local shell and renders "local: ~" instead —
     // confirmed live, the same reasoning as kubepanel.js's pane.kubeExec.
     pane.dbConnect = true;
     refreshPaneTitles();
     attachCloudHelper(pane, { cloud: 'Database', name: db.name });
-    status(dbUser ? `Connecting to ${db.name} as ${dbUser}…` : `Connecting to ${db.name}…`, 4000);
+    status(statusText, 4000);
   } catch (e) {
     toast(e.message, 'error');
   }
+}
+
+/**
+ * What the server itself said on a Test or Connect this run, per database
+ * row: the database it landed in and the others it has — the db name
+ * field's starting point and suggestions when nothing else names one.
+ */
+const dbSeen = new Map();   // dbUserKey -> { database, databases }
+
+function noteDbCheck(d, profile, r) {
+  if (!r?.ok) return;
+  dbSeen.set(dbUserKey(d, profile), { database: r.database || '', databases: r.databases || [] });
+}
+
+function defaultsFor(d, profile) {
+  const key = dbUserKey(d, profile);
+  return dbDefaults(d, { user: savedDbField(key, 'user'), name: savedDbField(key, 'name') }, dbSeen.get(key));
+}
+
+/**
+ * Connect: a Teleport tunnel on 127.0.0.1 — the one Test opens, reused —
+ * checked with a real query where there is a query runner for the protocol,
+ * then everything needed to use it: its address and URL to copy into any
+ * client, and the CLI client opened on it. It stays up until stopped or
+ * ServerLife quits.
+ */
+async function connectDb(d, profile, dbUser, dbNameParam) {
+  if (!dbUser) return toast('Enter a database user first', 'error');
+  const ref = { name: d.name, protocol: d.protocol, proxy: profile.proxy };
+  status(`Opening a tunnel to ${d.name} as ${dbUser}…`, 30000);
+  let tunnel;
+  try {
+    tunnel = await window.api.db.ensure(ref, { dbUser, dbNameParam });
+  } catch (err) {
+    status('');
+    return toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error');
+  }
+  ensureTunnelPolling();
+  let check = null;
+  if (['postgres', 'mysql'].includes(d.protocol)) {
+    check = await window.api.db.test(ref, { dbUser, dbNameParam }).catch((err) => ({ ok: false, error: err.message }));
+    noteDbCheck(d, profile, check);
+  }
+  status('');
+  openTunnelDialog(d, profile, { ...tunnel, dbUser, dbNameParam, check });
+}
+
+/** An open tunnel's address, user, database and URL, each copyable; open a client on it, or stop it. */
+async function openTunnelDialog(d, profile, t) {
+  const name = t.dbNameParam || (t.check?.ok ? t.check.database : '') || '';
+  const url = tunnelUrl(d.protocol, { port: t.port, user: t.dbUser, name });
+  const bins = await window.api.db.binStatus().catch(() => ({}));
+  const client = tunnelClient(d.protocol, { port: t.port, user: t.dbUser, name }, bins);
+  const rows = [
+    ['Address', `${TUNNEL_HOST}:${t.port}`],
+    ['User', t.dbUser],
+    ['Database', name],
+    ['URL', url],
+    ['tsh suggests', t.command],
+  ].filter(([, v]) => v);
+  const copyBtn = (v) => el('button', {
+    class: 'icon-btn sm', text: '⧉', title: 'Copy',
+    onClick: () => { window.api.clipboard.write(String(v)); status('Copied ' + v); },
+  });
+  const table = el('div', { class: 'watch-profile' },
+    ...rows.map(([k, v]) => el('div', { class: 'wp-row' },
+      el('span', { class: 'wp-k', text: k }),
+      el('span', { class: 'wp-v', text: v }),
+      copyBtn(v))));
+  const verdict = !t.check ? null
+    : t.check.ok
+      ? el('div', { class: 'hint', style: 'color:var(--green);margin-bottom:8px',
+        text: `Checked: answers as ${t.check.currentUser}${t.check.database ? `, in database ${t.check.database}` : ''}.` })
+      : el('div', { class: 'hint', style: 'color:var(--red);margin-bottom:8px',
+        text: `The tunnel is up, but the database refused: ${friendlyDbError(t.check.error)}` });
+  const ref = { name: d.name, proxy: profile.proxy };
+  modal({
+    title: `${d.name} — tunnel open`,
+    subtitle: profile.cluster || profile.proxy,
+    width: 'min(660px, 94vw)',
+    render: (b) => b.append(verdict, table,
+      el('div', { class: 'hint', style: 'margin-top:10px',
+        text: 'No password — Teleport\'s certificate already proved who you are. Point any client at this address; '
+          + 'the tunnel stays open until you stop it or quit ServerLife.' })),
+    buttons: [
+      {
+        label: 'Stop tunnel', class: 'ghost-btn danger-btn',
+        onClick: async ({ close }) => {
+          await window.api.db.stop(ref, { dbUser: t.dbUser, dbNameParam: t.dbNameParam });
+          refreshTunnelStatus();
+          close(null);
+          status(`Closed the tunnel to ${d.name}`);
+        },
+      },
+      url ? { label: 'Copy URL', onClick: () => { window.api.clipboard.write(url); status('Copied ' + url); } } : null,
+      { label: 'Close', value: null },
+      client
+        ? {
+          label: `Open ${client.tool}`, class: 'primary-btn', autofocus: true,
+          onClick: ({ close }) => {
+            close(null);
+            openDbPane(d, client.command, client.args, `${client.tool} on ${d.name}, through ${TUNNEL_HOST}:${t.port}`);
+          },
+        }
+        : {
+          label: 'Open tsh db connect', class: 'primary-btn', autofocus: true,
+          title: 'No client of ours for this protocol here — tsh runs its own',
+          onClick: ({ close }) => { close(null); openDbConnect(d, profile, t.dbUser, name); },
+        },
+    ].filter(Boolean),
+  });
 }
 
 async function openCloudSessionsPanel() {
@@ -6963,7 +7080,10 @@ async function openCloudSessionsPanel() {
         el('span', { class: 'kprov', style: `--kprov:${CLOUD_COLOR.Database}`, text: d.protocol || 'db' }),
         el('span', { class: 'sb-item-label', text: d.name }),
         el('span', { class: 'hint', style: 'margin-left:auto', text: d.profile.cluster || d.profile.proxy }),
-        el('button', { class: 'ghost-btn sm', text: 'Connect', onClick: () => openDbConnect(d, d.profile) }))));
+        el('button', {
+          class: 'ghost-btn sm', text: 'Connect',
+          onClick: () => { const def = defaultsFor(d, d.profile); connectDb(d, d.profile, def.user, def.name); },
+        }))));
     } catch (e) {
       sections.push(el('div', { class: 'sb-empty', text: e.message }));
     }
@@ -7108,19 +7228,13 @@ export function dbRow(d, profile) {
     line.append(el('span', {
       class: 'tag live', style: 'cursor:pointer',
       title: tunnel.kind === 'proxy'
-        ? `A Teleport tunnel has been open for ${elapsed}, from Test or Connect — port ${tunnel.port}. Click to close it.`
+        ? `A Teleport tunnel on ${TUNNEL_HOST}:${tunnel.port}, open for ${elapsed} as ${tunnel.dbUser}. Click for its address and URL, to open a client on it, or to stop it.`
         : `An exported DBeaver launcher has been running for ${elapsed} (pid ${tunnel.pid}). Click to stop it.`,
-      text: `⚡ tunnel open (${elapsed})`,
+      text: tunnel.kind === 'proxy' ? `⚡ tunnel :${tunnel.port} (${elapsed})` : `⚡ tunnel open (${elapsed})`,
       onClick: async (e) => {
         e.stopPropagation();
-        if (tunnel.kind === 'proxy') {
-          await window.api.db.stop(
-            { name: d.name, proxy: profile.proxy },
-            { dbUser: tunnel.dbUser, dbNameParam: tunnel.dbNameParam },
-          );
-        } else {
-          await window.api.db.exportStop(d.name);
-        }
+        if (tunnel.kind === 'proxy') return openTunnelDialog(d, profile, tunnel);
+        await window.api.db.exportStop(d.name);
         refreshTunnelStatus();
       },
     }));
@@ -7135,23 +7249,38 @@ export function dbRow(d, profile) {
   // answer is sometimes not on it at all.
   const suggestions = (d.allowedUsers || []).filter((u) => u !== '*');
   const datalistId = `dbu-${key.replace(/[^\w]/g, '_')}`;
+  const namesId = `dbn-${key.replace(/[^\w]/g, '_')}`;
+  /*
+   * Filled in only from an answer, never a guess: your saved choice, an
+   * earlier `tsh db login`'s route, the one user Teleport allows (an
+   * auto-provisioned database's is always just your own username), or the
+   * database a Test actually landed in. A wildcard or several names stays
+   * blank. The guess removed in 4224ff9 — the first of several, or your
+   * username behind a bare `*` — was "ab" for most of a real demo
+   * cluster's databases and almost never right.
+   */
+  const def = defaultsFor(d, profile);
+  const fromWhere = {
+    route: 'from your tsh db login for this database',
+    only: 'the only database user Teleport allows you here',
+    server: 'the database a Test landed in',
+  };
   const userInput = el('input', {
     type: 'text', placeholder: 'db user (required)', list: suggestions.length ? datalistId : undefined,
-    // Deliberately starts blank, not guessed — that grant list, often just
-    // "*", is not an account directory, so a guess here would look like a
-    // real answer and usually be wrong. Confirmed live: it was "ab" for
-    // most of a real demo cluster's databases, none of which have a role
-    // by that name.
-    title: 'Which database user to test/connect as — type the real one; Teleport can\'t know it for a self-hosted database',
+    title: 'Which database user to test/connect as'
+      + (fromWhere[def.userFrom] ? ` — filled in: ${fromWhere[def.userFrom]}` : ' — type the real one; Teleport can\'t know it for a self-hosted database'),
     style: `width:96px;${fieldStyle}`,
   });
-  userInput.value = savedDbField(key, 'user');
+  userInput.value = def.user;
   const nameInput = el('input', {
-    type: 'text', placeholder: 'db name (optional)',
-    title: 'Which database/schema to test against — also never reported to Teleport for a self-hosted database',
+    type: 'text', placeholder: 'db name (optional)', list: namesId,
+    title: 'Which database to test/connect to'
+      + (fromWhere[def.nameFrom] ? ` — filled in: ${fromWhere[def.nameFrom]}` : ' — a Test lists the ones the server has'),
     style: `width:112px;${fieldStyle}`,
   });
-  nameInput.value = savedDbField(key, 'name');
+  nameInput.value = def.name;
+  const nameList = el('datalist', { id: namesId },
+    ...(dbSeen.get(key)?.databases || []).map((n) => el('option', { value: n })));
   for (const input of [userInput, nameInput]) {
     input.addEventListener('click', (e) => e.stopPropagation());
     // `change` (blur/Enter), not `input` — a settings write per keystroke
@@ -7164,6 +7293,7 @@ export function dbRow(d, profile) {
     userInput,
     nameInput,
     suggestions.length ? el('datalist', { id: datalistId }, ...suggestions.map((u) => el('option', { value: u }))) : null,
+    nameList,
     el('button', {
       class: 'ghost-btn sm', text: 'Test',
       title: 'Open a Teleport-authenticated tunnel and confirm which database user it answers as',
@@ -7175,8 +7305,14 @@ export function dbRow(d, profile) {
         status(`Testing ${d.name} as ${dbUser}…`);
         try {
           const r = await window.api.db.test({ name: d.name, protocol: d.protocol, proxy: profile.proxy }, { dbUser, dbNameParam });
-          if (r.ok) toast(`${d.name}: healthy, connected as ${r.currentUser}`, 'success');
-          else toast(`${d.name}: ${friendlyDbError(r.error)}`, 'error');
+          noteDbCheck(d, profile, r);
+          if (r.ok) {
+            toast(`${d.name}: healthy, connected as ${r.currentUser}${r.database ? ` to ${r.database}` : ''}`, 'success');
+            // The server's own databases, for the name field; and the one it
+            // landed in, when none was named.
+            nameList.replaceChildren(...(r.databases || []).map((n) => el('option', { value: n })));
+            if (!nameInput.value.trim() && r.database) nameInput.value = r.database;
+          } else toast(`${d.name}: ${friendlyDbError(r.error)}`, 'error');
           // Test leaves the tunnel open on purpose (dbproxy.js reuses it) —
           // worth showing immediately rather than waiting for the next poll.
           ensureTunnelPolling();
@@ -7185,23 +7321,10 @@ export function dbRow(d, profile) {
     }),
     el('button', {
       class: 'ghost-btn sm', text: 'Connect',
-      title: 'tsh db connect — a terminal session for this database',
-      onClick: async (e) => {
+      title: 'Open a Teleport tunnel on 127.0.0.1 — its address and URL for any client, and psql/mysql opened on it',
+      onClick: (e) => {
         e.stopPropagation();
-        const dbUser = userInput.value.trim();
-        const dbNameParam = nameInput.value.trim();
-        // What is actually about to happen, said once before it does —
-        // the same "which user, which database" question Test answers
-        // with a toast, asked before the fact instead of after.
-        const ok = await confirm({
-          title: `Connect to ${d.name}`,
-          message: dbUser
-            ? `As database user "${dbUser}"${dbNameParam ? `, database "${dbNameParam}"` : ''}, on ${profile.cluster || profile.proxy}.`
-            : 'No database user set — tsh will have to ask or guess one in the terminal itself.',
-          confirmLabel: 'Connect',
-        });
-        if (!ok) return;
-        openDbConnect(d, profile, dbUser, dbNameParam);
+        connectDb(d, profile, userInput.value.trim(), nameInput.value.trim());
       },
     }),
     el('button', {

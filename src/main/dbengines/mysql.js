@@ -18,9 +18,19 @@ async function withConn({ host, port }, opts, fn) {
 
 async function testConnection(target, opts) {
   try {
-    const [rows] = await withConn(target, opts, (conn) =>
-      conn.query('select current_user() as currentUser, version() as version'));
-    return { ok: true, currentUser: rows[0].currentUser, version: rows[0].version };
+    const result = await withConn(target, opts, async (conn) => {
+      const [rows] = await conn.query('select current_user() as currentUser, database() as db, version() as version');
+      const [names] = await conn.query('show databases').catch(() => [[]]);
+      const hidden = new Set(['mysql', 'information_schema', 'performance_schema', 'sys']);
+      return {
+        ...rows[0],
+        databases: names.map((x) => Object.values(x)[0]).filter((n) => n && !hidden.has(n)),
+      };
+    });
+    return {
+      ok: true, currentUser: result.currentUser, database: result.db || '',
+      databases: result.databases, version: result.version,
+    };
   } catch (e) {
     return { ok: false, error: e.message };
   }

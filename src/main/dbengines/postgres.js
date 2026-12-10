@@ -28,13 +28,33 @@ async function withClient(target, opts, fn) {
   try { return await fn(client); } finally { await client.end().catch(() => {}); }
 }
 
-async function testConnection(target, opts) {
+/**
+ * Which user it answers as, and which databases there are to pick from —
+ * the db name field's suggestions, from the server itself, since Teleport
+ * never reports a self-hosted database's names.
+ *
+ * With no database named, Postgres (like psql) assumes one called after the
+ * user, which an auto-provisioned user (`steven@example.com`) never has; the
+ * `postgres` maintenance database is tried before giving up, and the answer
+ * says which one it landed in.
+ */
+async function testConnection(target, opts = {}) {
+  const probe = (o) => withClient(target, o, async (client) => {
+    const r = await client.query('select current_user as "currentUser", current_database() as "database", version() as "version"');
+    const names = await client.query(
+      'select datname from pg_database where datallowconn and not datistemplate order by datname',
+    ).catch(() => ({ rows: [] }));
+    return { ...r.rows[0], databases: names.rows.map((x) => x.datname) };
+  });
   try {
-    const row = await withClient(target, opts, async (client) => {
-      const r = await client.query('select current_user as "currentUser", version() as "version"');
-      return r.rows[0];
-    });
-    return { ok: true, currentUser: row.currentUser, version: row.version };
+    let row;
+    try {
+      row = await probe(opts);
+    } catch (e) {
+      if (opts.dbNameParam || !/database .* does not exist/i.test(e.message)) throw e;
+      row = await probe({ ...opts, dbNameParam: 'postgres' });
+    }
+    return { ok: true, currentUser: row.currentUser, database: row.database, databases: row.databases, version: row.version };
   } catch (e) {
     return { ok: false, error: e.message };
   }

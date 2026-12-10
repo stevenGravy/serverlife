@@ -11,6 +11,38 @@ tagged `v<version>`.
 
 ---
 
+## [0.43.2] — 2026-12-10
+
+Database rows fill in the user and database they can be filled in with, and
+Connect opens a tunnel you can use.
+
+### Fixed
+
+- **The db user and db name started blank even when there was only one
+  answer.** A database's row now starts with what is known rather than
+  nothing: your saved choice, then the user and database of an earlier
+  `tsh db login` (`tsh db config`), then the one user Teleport allows —
+  which, on an auto-provisioned database, is always your own Teleport
+  username. A wildcard or several names still start blank: that is a grant
+  list, not an answer.
+- **Connect never gave you a tunnel.** It ran `tsh db connect` in a
+  terminal and nothing else. It now opens the same `tsh proxy db --tunnel`
+  Test uses, checks it with a real query, and shows its address, user,
+  database, URL and tsh's own suggested command, each with a copy button —
+  then opens `psql`, `mysql`, `mongosh` or `redis-cli` on it, by its real
+  path (keg-only Homebrew installs included). `tsh db connect` is still
+  there for an engine with no client to open. The row's tunnel tag shows
+  the port; clicking it brings the same dialog back, with *Stop tunnel*.
+- **Test lists the server's databases.** The db name field suggests them,
+  and with none named Test reports which one it landed in — trying
+  Postgres's `postgres` database before giving up, since an
+  auto-provisioned user (`you@example.com`) never has one named after it.
+- **A `TELEPORT_PROXY` set in the shell that launched ServerLife** made
+  `tsh status` describe a cluster's login under another cluster's URL; the
+  database lookups now pin it to the cluster being asked about.
+
+---
+
 ## [0.43.1] — 2026-12-04
 
 Your own shell on servers, nothing installed; a real file editor with Vim

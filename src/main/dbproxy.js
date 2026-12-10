@@ -16,10 +16,10 @@
  * `awsproxy.js` already uses for AWS.
  */
 
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const teleport = require('./teleport');
 
-/** key -> { child, port, startedAt, resourceName, dbUser, dbNameParam, proxy } */
+/** key -> { child, port, command, startedAt, resourceName, dbUser, dbNameParam, proxy } */
 const running = new Map();
 
 function keyFor(resourceName, dbUser, dbNameParam, proxy) {
@@ -33,15 +33,31 @@ function stripAnsi(s) { return String(s).replace(/\x1b\[[0-9;]*m/g, ''); }
 const LISTENING_RE = /Started authenticated tunnel[^\n]*? on [^\s:]+:(\d+)\./i;
 
 /**
+ * What tsh printed when the tunnel came up: the port, and the client command
+ * it suggests underneath ("  $ psql postgres://u%40x@localhost:61402/dvdrental").
+ * That command is tsh's own, per protocol, already carrying the database the
+ * route resolved to, so it is shown as-is instead of rebuilt here.
+ */
+function parseTunnelOutput(text) {
+  const plain = stripAnsi(text);
+  const m = LISTENING_RE.exec(plain);
+  const port = m ? Number(m[1]) : null;
+  const after = m ? plain.slice(m.index + m[0].length) : '';
+  const cmd = /^[ \t]*\$[ \t]+(\S.*?)[ \t]*$/m.exec(after);
+  return { port, command: cmd ? cmd[1] : '' };
+}
+
+/**
  * Start (or reuse) a local tunnel for one database. Resolves once tsh has
- * printed the port it bound.
+ * printed the port it bound, with the client command it suggested when that
+ * follows quickly (it is printed in the same burst, but not promised to be).
  */
 function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } = {}) {
   if (!resourceName) throw new Error('No database to connect to.');
   if (!dbUser) throw new Error('No database user to connect as.');
   const key = keyFor(resourceName, dbUser, dbNameParam, proxy);
   const existing = running.get(key);
-  if (existing && !existing.child.killed) return Promise.resolve({ port: existing.port });
+  if (existing && !existing.child.killed) return Promise.resolve({ port: existing.port, command: existing.command || '' });
 
   const args = [];
   if (proxy) args.push('--proxy=' + proxy);
@@ -59,16 +75,18 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
 
     let out = '';
     let settled = false;
-    const done = (err, port) => {
+    let graceTimer = null;
+    const done = (err, port, command = '') => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       if (err) {
         try { child.kill(); } catch { /* the process may already have exited */ }
         reject(err);
       } else {
-        running.set(key, { child, port, startedAt: Date.now(), resourceName, dbUser, dbNameParam, proxy });
-        resolve({ port });
+        running.set(key, { child, port, command, startedAt: Date.now(), resourceName, dbUser, dbNameParam, proxy });
+        resolve({ port, command });
       }
     };
 
@@ -78,8 +96,11 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
 
     const scan = (chunk) => {
       out += chunk;
-      const m = LISTENING_RE.exec(stripAnsi(out));
-      if (m) done(null, Number(m[1]));
+      const { port, command } = parseTunnelOutput(out);
+      if (!port) return;
+      if (command) return done(null, port, command);
+      // Listening already; give the suggested command a moment to follow.
+      if (!graceTimer) graceTimer = setTimeout(() => done(null, port, parseTunnelOutput(out).command), 1500);
     };
 
     child.stdout.setEncoding('utf8');
@@ -89,7 +110,9 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
 
     child.on('error', (e) => done(new Error(`Could not run tsh: ${e.message}`)));
     child.on('exit', (code) => {
-      running.delete(key);
+      // Only this child's own entry — a replacement started under the same
+      // key after this one was stopped must not be dropped by its exit.
+      if (running.get(key)?.child === child) running.delete(key);
       if (settled) return;
       const text = stripAnsi(out).trim();
       // The usual causes, named instead of left as a bare exit code.
@@ -123,8 +146,51 @@ function stopAll() {
 function status() {
   return [...running.values()].map((r) => ({
     resourceName: r.resourceName, dbUser: r.dbUser, dbNameParam: r.dbNameParam, proxy: r.proxy,
-    port: r.port, startedAt: r.startedAt,
+    port: r.port, command: r.command || '', startedAt: r.startedAt,
   }));
+}
+
+/** `corp.example.com:443`, `https://corp.example.com` → `corp.example.com`. */
+const bare = (p) => String(p || '').trim().toLowerCase()
+  .replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/:443$/, '');
+
+/**
+ * A tsh JSON answer about one cluster. TELEPORT_PROXY is pinned to that
+ * cluster: one inherited from the shell that launched the app (a
+ * `TELEPORT_PROXY=other.example.com` export) makes `tsh --proxy=X status`
+ * report X's login under the *other* cluster's URL — confirmed live — and
+ * the match below then finds nothing.
+ */
+function tshJson(proxy, args) {
+  return new Promise((resolve) => {
+    execFile(teleport.findTsh(), ['--proxy=' + proxy, ...args], {
+      timeout: 10000,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...teleport.tshEnv(teleport.homeForProxy(proxy), proxy), TELEPORT_PROXY: proxy },
+    }, (err, stdout) => {
+      try { resolve(err ? null : JSON.parse(String(stdout || ''))); } catch { resolve(null); }
+    });
+  });
+}
+
+/**
+ * The databases this cluster's login already has a route for — a `tsh db
+ * login` done earlier, by hand or by another tool — and the user and
+ * database that route names (`tsh db config`). Those are the one honest
+ * source for a database name: Teleport's role `db_names` never reaches tsh's
+ * database list.
+ */
+async function activeRoutes(proxy, names) {
+  if (!proxy || !names.length) return new Map();
+  const data = await tshJson(proxy, ['status', '--format=json']);
+  const profile = [data?.active, ...(data?.profiles || [])]
+    .find((p) => p && bare(p.profile_url || p.proxy) === bare(proxy));
+  const wanted = (profile?.databases || []).filter((n) => names.includes(n)).slice(0, 10);
+  const routes = await Promise.all(wanted.map(async (name) => {
+    const c = await tshJson(proxy, ['db', 'config', '--format=json', name]);
+    return [name, c ? { user: c.user || '', database: c.database || '' } : null];
+  }));
+  return new Map(routes.filter(([, v]) => v && (v.user || v.database)));
 }
 
 /** Every Teleport database this profile can see — `tsh db ls --format json`. */
@@ -136,14 +202,19 @@ async function listDatabases({ proxy } = {}) {
   if (!r.ok) throw new Error(stripAnsi(r.stderr || r.stdout || 'tsh db ls failed').trim().split('\n').pop());
   let raw;
   try { raw = JSON.parse(r.stdout || '[]'); } catch { throw new Error('Unreadable database list from tsh.'); }
-  return (raw || []).map((d) => ({
+  const dbs = (raw || []).map((d) => ({
     name: d.metadata?.name,
     description: d.metadata?.description || '',
     protocol: d.spec?.protocol || '',
     uri: d.spec?.uri || '',
     labels: d.metadata?.labels || {},
     allowedUsers: d.users?.allowed || [],
+    dbRoles: d.database_roles || [],
   }));
+  // A route is a convenience on top of the list, never a reason to lose it.
+  const routes = await activeRoutes(proxy, dbs.map((d) => d.name)).catch(() => new Map());
+  for (const d of dbs) d.route = routes.get(d.name) || null;
+  return dbs;
 }
 
-module.exports = { ensure, stop, stopAll, status, listDatabases };
+module.exports = { ensure, stop, stopAll, status, listDatabases, parseTunnelOutput };

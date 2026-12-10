@@ -2918,28 +2918,42 @@ Kubernetes clusters and apps already are.
 - **One "Databases" group per logged-in cluster**, listing every database
   Teleport shows for it, each with its protocol.
 - **A database user field on every row** — and, for engines that need
-  one, a **database name field** too. These are not guessable from
-  Teleport alone: a database's "allowed users" is a grant list (often
-  wildcarded, `*`) saying who is *permitted* to ask, not an account
-  directory saying who actually exists on the backend — and a database
-  name is never reported to Teleport at all. Type the real ones once; both
-  are remembered per cluster and database from then on, including across
-  restarts.
-- **Test** opens a real, short-lived `tsh proxy db --tunnel` and asks the
-  database who it is connected as (`select current_user`, or the engine's
-  equivalent) — a genuine connectivity and identity check, not just
-  confirmation that the resource exists. A wrong database user or name
-  fails here with the database's own error, same as it would from any
-  other client.
-- **Connect** opens a terminal running `tsh db connect`, titled with the
-  database's own name.
+  one, a **database name field** too. Teleport cannot always answer these:
+  a database's "allowed users" is a grant list (often wildcarded, `*`)
+  saying who is *permitted* to ask, not an account directory saying who
+  actually exists on the backend — and a database name is never reported
+  to Teleport at all. So a row starts with what *is* known, in this order:
+  what you typed before (remembered per cluster and database, across
+  restarts); the user and database of an earlier `tsh db login`; and the
+  one user Teleport allows, when it allows exactly one — an
+  auto-provisioned database's is always your own Teleport username. A
+  wildcard or several names start blank. Hover a field to see where its
+  value came from.
+- **Test** opens a real `tsh proxy db --tunnel` and asks the database who
+  it is connected as (`select current_user`, or the engine's equivalent) —
+  a genuine connectivity and identity check, not just confirmation that
+  the resource exists. It also lists the server's databases, which the db
+  name field then suggests; with no name given it says which database it
+  landed in (for Postgres, `postgres` is tried when there is none named
+  after the user). A wrong database user or name fails here with the
+  database's own error, same as it would from any other client.
+- **Connect** opens that same tunnel on `127.0.0.1`, checks it, and shows
+  everything needed to use it: the address, user, database, a URL
+  (`postgres://you%40example.com@127.0.0.1:61402/dvdrental`) and tsh's own
+  suggested command, each with a copy button. No password — Teleport's
+  certificate already proved who you are — so any client pointed at it
+  works. **Open psql** (or `mysql`, `mongosh`, `redis-cli`) opens the
+  client on the tunnel in a pane titled with the database's name; an
+  engine with no client of ours gets `tsh db connect` instead. The tunnel
+  stays up until you stop it or quit ServerLife.
+- **⚡ tunnel :61402** on a row says a tunnel is open and on which port;
+  click it for the same address dialog, or to stop it.
 - **Export to… → DBeaver**: *open now* writes a small launcher and runs it —
   it starts its own `tsh proxy db --tunnel` and opens DBeaver already
   connected — or *save file for later* puts it in Downloads to double-click
   whenever, without ServerLife running. DBeaver's `-con` connection is
   ephemeral, so its saved connection list is never touched. The user field
-  suggests the users Teleport allows for that database, and Connect says
-  which user, database and cluster before it opens.
+  suggests the users Teleport allows for that database.
 
 ## Macros
 
