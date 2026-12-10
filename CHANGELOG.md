@@ -11,10 +11,12 @@ tagged `v<version>`.
 
 ---
 
-## [0.43.2] — 2026-12-10
+## [0.43.3] — 2026-12-10
 
-Database rows fill in the user and database they can be filled in with, and
-Connect opens a tunnel you can use.
+Database rows fill in the user and database they can be filled in with,
+Connect opens a tunnel you can use, and the tour says so. (0.43.2 was
+tagged but never published — its release checks raced on Teleport
+19.0.3 — so its changes ship here.)
 
 ### Fixed
 
@@ -40,6 +42,20 @@ Connect opens a tunnel you can use.
 - **A `TELEPORT_PROXY` set in the shell that launched ServerLife** made
   `tsh status` describe a cluster's login under another cluster's URL; the
   database lookups now pin it to the cluster being asked about.
+- **The tour's database step still said Connect runs `tsh db connect`.** It
+  now describes the 0.43.2 behaviour: rows start with the known db user and
+  name, and Connect opens a tunnel with its address and URL.
+- **The recording check picked another session's recording.** It took the
+  newest interactive recording on the test node, which on Teleport 19.0.3
+  was often an earlier `tmux -CC` session's, not its own — and then waited
+  minutes for a line that recording never had. It now follows its own
+  session by id, from the moment the terminal opens.
+
+---
+
+## [0.43.2] — 2026-12-10
+
+Tagged but not published; its changes are in 0.43.3.
 
 ---
 

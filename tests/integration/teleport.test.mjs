@@ -104,6 +104,11 @@ describe('sessions on the node', () => {
     const marker = `RECORDED-${Date.now().toString(36)}`;
     let seen = '';
     const onData = (p) => { if (p.id === id) seen += p.data; };
+    // Sessions already on the node — another file's tmux one, say — are not
+    // this one; it is the session that appears once the terminal opens.
+    const before = await teleport.listActiveSessions({ proxy: PROXY });
+    const earlier = new Set((before.sessions || []).map((s) => s.id));
+    let sessionId = null;
     conn.on('terminal-data', onData);
     try {
       await conn.openTerminal({ id });
@@ -113,10 +118,12 @@ describe('sessions on the node', () => {
       const live = await waitFor('the session in tsh sessions ls', async () => {
         const r = await teleport.listActiveSessions({ proxy: PROXY });
         assert.equal(r.ok, true, r.error);
-        return r.sessions.find((s) => s.hostname === NODE && s.login === LOGIN);
+        return r.sessions.find((s) => s.hostname === NODE && s.login === LOGIN && !earlier.has(s.id));
       }, { timeout: 30000, every: 1000 });
       assert.equal(live.kind, 'ssh');
       assert.equal(live.joinable, true);
+      assert.ok(live.id, 'the live session has an id');
+      sessionId = live.id;
 
       conn.writeTerminal(id, 'exit\r');
     } finally {
@@ -126,12 +133,22 @@ describe('sessions on the node', () => {
 
     // A start date and no end, as the recordings dialog asks. tsh refuses a
     // --to-utc in the future outright.
+    //
+    // This session's own recording, by id — not the newest on the node.
+    // targets.test.mjs runs first and leaves `tmux -CC` recordings for the
+    // same node and login; on Teleport 19.0.3 this session's end is listed
+    // later than it used to be, and "the first interactive one" then picked
+    // a tmux recording and waited three minutes for a marker it never had
+    // (0.43.2's release: its transcript was tmux control lines, `%exit`).
     const from = new Date(Date.now() - 86400_000);
-    const rec = await waitFor('the recording to be listed', async () => {
+    const rec = await waitFor('this session\'s recording to be listed', async () => {
       const r = await teleport.listRecordings({ proxy: PROXY, fromUtc: from });
       assert.equal(r.ok, true, r.error);
-      return r.recordings.find((x) => x.node === NODE && x.login === LOGIN && x.interactive);
+      return r.recordings.find((x) => x.sid === sessionId);
     }, { timeout: 90000, every: 3000 });
+    assert.equal(rec.node, NODE);
+    assert.equal(rec.login, LOGIN);
+    assert.equal(rec.interactive, true);
     assert.equal(rec.playable, true);
 
     /*

@@ -258,14 +258,16 @@ const STEPS = [
       + 'and every cluster gets a "Databases" group listing what Teleport proxies for '
       + 'it: Postgres, MySQL, and whatever else that cluster has.\n\n'
       + 'The tricky part, and the reason each row has its own small text fields: '
-      + 'Teleport cannot know which database user — or, for engines that need one, '
-      + 'which database name — actually exists on a self-hosted backend. Its "allowed '
-      + 'users" is a grant list, often just "anyone," not an account directory. Type '
-      + 'the real ones once and they are remembered, per cluster and database, from '
-      + 'then on.\n\n'
+      + 'Teleport cannot always know which database user — or, for engines that need '
+      + 'one, which database name — actually exists on a self-hosted backend. Its '
+      + '"allowed users" is a grant list, often just "anyone," not an account '
+      + 'directory. So a row starts with what is known — an earlier tsh db login, or '
+      + 'the one user Teleport allows — and anything you type is remembered, per '
+      + 'cluster and database, from then on.\n\n'
       + 'Test opens a real tunnel and asks the database who it is connected as — a '
-      + 'genuine check, not just "the resource exists." Connect opens a terminal '
-      + 'running tsh db connect, titled with the database’s own name.',
+      + 'genuine check, not just "the resource exists." Connect opens that tunnel '
+      + 'on 127.0.0.1 and shows its address and URL for any client, with psql or '
+      + 'mysql one click away.',
   },
   {
     title: 'The full cluster browser',

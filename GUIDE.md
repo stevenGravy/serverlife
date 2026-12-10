@@ -2947,7 +2947,7 @@ Kubernetes clusters and apps already are.
   engine with no client of ours gets `tsh db connect` instead. The tunnel
   stays up until you stop it or quit ServerLife.
 - **⚡ tunnel :61402** on a row says a tunnel is open and on which port;
-  click it for the same address dialog, or to stop it.
+  click it for the same address dialog, and *Stop tunnel* there to close it.
 - **Export to… → DBeaver**: *open now* writes a small launcher and runs it —
   it starts its own `tsh proxy db --tunnel` and opens DBeaver already
   connected — or *save file for later* puts it in Downloads to double-click
