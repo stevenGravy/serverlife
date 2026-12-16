@@ -1,6 +1,6 @@
 {
   "name": "serverlife",
-  "version": "0.43.3",
+  "version": "0.44.0",
   "description": "Teleport & SSH terminal, file manager and multi-exec for macOS",
   "main": "src/main/main.js",
   "scripts": {

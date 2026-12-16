@@ -8,7 +8,7 @@ import { decodeMenu } from './nettools.js';
 import { state, tpKey } from './state.js';
 import { $, $$, el, clear, debounce, HOST_COLORS, colorCss, fmtDuration } from './util.js';
 import { toast, status, contextMenu, modal, prompt, confirm, field, textInput, select } from './ui.js';
-import { dbDefaults, tunnelUrl, tunnelClient, TUNNEL_HOST } from './dbconnect.js';
+import { resolveDbLogin, tunnelUrl, tunnelClient, TUNNEL_HOST } from './dbconnect.js';
 import { openHost, splitActivePane, openLocalShell, sendToPane, refreshPaneTitles, registerSidebarHelpers } from './sessions.js';
 import { sshOptionsMenu } from './sshoptions.js';
 import { openProfileEditor } from './profiles.js';
@@ -338,6 +338,11 @@ function openRequestsMenu(x, y) {
 /* ------------------------------------------------------------------ */
 
 export async function refreshInventory(notify) {
+  // Before this read replaces it — the proxies a database profile's own
+  // "auto-activate" (maybeAutoActivateDbProfiles(), below) fires for are
+  // only the ones that just became live, not every live one on every
+  // refresh, which would re-open an already-open tunnel on a timer.
+  const wasLiveProxies = new Set((state.teleportProfiles || []).filter((p) => !p.expired).map((p) => p.proxy));
   state.loadingInventory = true;
   refreshKubeFor();
   renderSidebar();
@@ -365,6 +370,10 @@ export async function refreshInventory(notify) {
     state.teleportProfiles = [];
     state.teleportError = tpRes.reason?.message || 'tsh unavailable';
   }
+  const newlyLiveProxies = new Set(state.teleportProfiles
+    .filter((p) => !p.expired && !wasLiveProxies.has(p.proxy))
+    .map((p) => p.proxy));
+  maybeAutoActivateDbProfiles(newlyLiveProxies).catch(() => {});
 
   // Load nodes for every profile whose certificate is still valid, and the
   // trusted clusters behind it — a leaf is not a profile, so nothing else in
@@ -871,6 +880,8 @@ export function hostPrefKey(host) {
   // Kept in step with folders.js's hostKey(): the Teleport cluster's name when there is one.
   if (host.kind === 'kube' && host.teleportCluster && host.name) return `kube:${host.teleportCluster}:${host.name}`;
   if (host.kind === 'kube' && host.groupKey && host.name) return `kube:${host.groupKey}:${host.name}`;
+  // Kept in step with folders.js's hostKey(): a database by name, scoped to its cluster group.
+  if (host.kind === 'db' && host.groupKey && host.name) return `db:${host.groupKey}:${host.name}`;
   if (host.type === 'teleport' && host.name) return `tsh:${host.cluster || ''}:${host.name}`;
   return host.id || (host.alias ? 'ssh:' + host.alias : '');
 }
@@ -1631,7 +1642,19 @@ function inKindShown(h) {
   return isKube ? k.kube : k.ssh;
 }
 
-function groupRows(groupKey, hosts, labelFor) {
+/**
+ * One row for whatever `h` is — a database dispatches to `dbRow()` (its own
+ * shape: db user/name inputs, Test/Login/Connect, no connection-state
+ * tracking) rather than `hostRow()`, which assumes an SSH/Teleport/kube
+ * host throughout. `profile` is only needed for that branch; the ssh_config
+ * call site below never has databases mixed into its `hosts`, so it is
+ * left undefined there.
+ */
+function renderHostRow(h, labelFor, groupKey, profile, opts = {}) {
+  return h.kind === 'db' ? dbRow(h, profile, opts) : hostRow(h, labelFor(h), groupKey, opts);
+}
+
+function groupRows(groupKey, hosts, labelFor, profile = null) {
   const rows = [];
   const filtering = !!filterText;
   /*
@@ -1672,14 +1695,14 @@ function groupRows(groupKey, hosts, labelFor) {
       if (foldersShut.has(f.id)) continue;
       walk(f.id, depth + 1);
       for (const h of orderHosts(hostsInFolder(f, hosts), groupKey)) {
-        rows.push(hostRow(h, labelFor(h), groupKey, { depth: depth + 1, folder: f }));
+        rows.push(renderHostRow(h, labelFor, groupKey, profile, { depth: depth + 1, folder: f }));
       }
     }
   };
   walk(null, 0);
 
   const loose = showFiledHosts() ? hosts : hosts.filter((h) => !isFiled(h, groupKey));
-  for (const h of orderHosts(loose, groupKey)) rows.push(hostRow(h, labelFor(h), groupKey));
+  for (const h of orderHosts(loose, groupKey)) rows.push(renderHostRow(h, labelFor, groupKey, profile));
 
   /*
    * The cap, applied to the host rows and not to the folders: the
@@ -1892,6 +1915,9 @@ export function folderMenuFor(host, ctx = {}) {
 /** Which group's list a host is drawn in — the scope its folders live in. */
 function groupKeyForHost(host) {
   if (!host) return '';
+  // A database already carries its group (taggedDbsFor()) — no cluster
+  // lookup needed, unlike the branches below that reconstruct it.
+  if (host.kind === 'db') return host.groupKey || '';
   if (host.type === 'teleport') {
     const p = (state.teleportProfiles || []).find((x) => x.cluster === host.cluster
       && (x.home || null) === (host.home || null));
@@ -2513,7 +2539,7 @@ function openGroupMenu(x, y, key, title, profile) {
     } : null,
     profile ? {
       label: showRequestableIn(key) ? 'Hide requestable nodes' : 'Show requestable nodes too',
-      icon: '\u2691',
+      icon: '⚑',
       title: showRequestableIn(key)
         ? 'List only what you can reach on this cluster'
         : 'Also list what this cluster would let you ask for, tagged req — double-click one to request it',
@@ -3644,7 +3670,7 @@ function beamRow(beam) {
  * The line at the top of a cluster narrowed by an assumed resource request,
  * saying why most of it is dimmed, with the way back.
  */
-function narrowedNote(p, granted) {
+export function narrowedNote(p, granted) {
   if (!isNarrowed(p)) return null;
   const ids = [...(p.activeRequests || [])];
   return el('div', { class: 'sb-narrowed', title: (p.allowedResources || []).join('\n') },
@@ -3667,7 +3693,7 @@ function narrowedNote(p, granted) {
     }) : null);
 }
 
-function heldLine(host) {
+export function heldLine(host) {
   const n = (host.heldBy || []).length;
   return `${host.name} is out of reach while ${n === 1 ? 'an access request is' : n + ' access requests are'} assumed.\n`
     + 'Assuming a request for particular resources limits this login to just those; '
@@ -4591,17 +4617,34 @@ function checkedHostObjects() {
  * for this. Dropping the bulk action from them would make it disappear
  * precisely when it is most wanted.
  */
+/*
+ * A Teleport node can be asked for whether or not it is reachable now: one
+ * you cannot reach yet, or one you can — for another login on it (Teleport
+ * 19), a role, or longer than you have. Anything with a node id counts.
+ */
+const askable = (h) => h && h.type === 'teleport' && !!h.uuid;
+
 function bulkRequestMenuItem() {
   if (state.checkedHosts.size <= 1) return null;
-  const reqCount = checkedHostObjects().filter((h) => h.requestable).length;
+  const reqCount = checkedHostObjects().filter(askable).length;
   return {
-    label: `Request access to ${reqCount} selected node${reqCount === 1 ? '' : 's'}…`,
-    icon: '\u2691',
+    label: `Request access to ${reqCount} selected host${reqCount === 1 ? '' : 's'}…`,
+    icon: '✉',
     disabled: !reqCount,
     title: reqCount
-      ? 'Starts one request per cluster the selection spans'
-      : 'None of the selected hosts are requestable',
+      ? 'One request per cluster the selection spans, with these hosts already chosen'
+      : 'None of the selected hosts are Teleport nodes',
     onClick: () => requestAccessForMany(checkedHostObjects()),
+  };
+}
+
+/** *Request access…* for one Teleport host — reachable or not. */
+function requestMenuItem(host) {
+  if (!askable(host) || state.checkedHosts.size > 1) return null;
+  return {
+    label: 'Request access…', icon: '✉',
+    title: 'An access request with this node already chosen — a login on it, a role, or longer access',
+    onClick: () => requestAccessFor(host),
   };
 }
 
@@ -4613,8 +4656,8 @@ function bulkRequestMenuItem() {
  * would otherwise be "Request access to it…" done by hand, repeatedly.
  */
 export async function requestAccessForMany(hosts) {
-  const requestable = hosts.filter((h) => h.requestable);
-  if (!requestable.length) return toast('None of the selected hosts are requestable', 'error');
+  const requestable = hosts.filter(askable);
+  if (!requestable.length) return toast('None of the selected hosts are Teleport nodes', 'error');
   const { requestAccessToMany } = await import('./teleportpanel.js');
   const groups = new Map();   // profile -> resources[]
   let unmatched = 0;
@@ -4642,6 +4685,54 @@ export async function requestAccessForMany(hosts) {
 
 async function onHostContextMenu(e, host, ctx = {}) {
   e.preventDefault();
+  /*
+   * Out of reach while an access request is assumed, not gone — the node is
+   * still on the cluster, just not in this narrowed certificate (narrowed.js).
+   * Checked before `requestable`/`missing` below and before the real menu
+   * further down: without this, the row fell through to "Open session" and
+   * the rest of the normal menu, and clicking any of them tried a real `tsh
+   * ssh` against a node the certificate cannot currently reach — a raw
+   * access-denied error instead of the explanation the row's own dimmed
+   * "held" tag and double-click toast already give.
+   */
+  if (host.heldBack) {
+    const watched = isWatched(host);
+    contextMenu(e.clientX, e.clientY, [
+      { label: host.name, heading: true },
+      { label: 'Held back — out of reach while a request is assumed', disabled: true, title: heldLine(host) },
+      host.uuid ? {
+        label: 'Copy its node id',
+        onClick: () => { window.api.clipboard.write(host.uuid); status('Copied ' + host.uuid); },
+      } : null,
+      { sep: true },
+      watched ? {
+        label: 'Stop watching it', icon: '⌦',
+        onClick: async () => { await forgetWatched(host.watchKey || hostKey(host)); status(`Stopped watching ${host.name}`); },
+      } : {
+        label: 'Tell me if this host disappears', icon: '○',
+        title: 'Keeps its node id and last known details, marks it with the bell, and says so if it leaves the cluster',
+        onClick: () => toggleWatch(host, ctx.groupKey || groupKeyForHost(host)),
+      },
+      { sep: true },
+      (host.heldBy || []).length ? {
+        label: 'Drop the request',
+        title: 'Go back to your standing access, and the whole cluster',
+        onClick: async () => {
+          const profile = (state.teleportProfiles || []).find((p) => (p.proxy || '') === (host.proxy || '')
+            && (p.home || null) === (host.home || null))
+            || (state.teleportProfiles || []).find((p) => p.cluster === host.cluster);
+          status('Dropping the request…', 0);
+          const r = await window.api.teleport.requestDrop([...host.heldBy], { proxy: profile?.proxy, home: profile?.homeDir })
+            .catch((err) => ({ ok: false, output: err.message }));
+          status('');
+          if (r?.ok === false) return toast('Could not drop it: ' + (r.output || r.error || 'tsh failed'), 'error');
+          toast('Request dropped', 'success');
+          refreshInventory();
+        },
+      } : null,
+    ].filter(Boolean));
+    return;
+  }
   /*
    * A host that is not there any more gets a short menu: there is nothing
    * to open, no account to pick, and no setting worth changing on a machine
@@ -4682,7 +4773,7 @@ async function onHostContextMenu(e, host, ctx = {}) {
         ? { label: `Requestable since ${goneFor(host.requestableSince)} ago`, disabled: true }
         : { label: 'Requestable — your roles do not reach it yet', disabled: true },
       {
-        label: 'Request access to it…', icon: '\u2691',
+        label: 'Request access to it…', icon: '⚑',
         title: 'Starts a request with this node already chosen',
         onClick: () => requestAccessFor(host),
       },
@@ -4931,6 +5022,7 @@ async function onHostContextMenu(e, host, ctx = {}) {
         m.askAiAbout(m.describeHost(host), `the host ${host.name} in ServerLife`);
       },
     },
+    requestMenuItem(host),
     bulkRequestMenuItem(),
     { sep: true },
     state.checkedHosts.size > 1 ? {
@@ -5004,10 +5096,10 @@ async function onHostContextMenu(e, host, ctx = {}) {
       onClick: () => openServerInfo(host, { login: preferred }),
     },
     ...(host.type === 'teleport' ? [{
-      label: `Tags (${labelEntries(host).length})…`, icon: '\u2691',
+      label: `Tags (${labelEntries(host).length})…`, icon: '⚑',
       onClick: () => openHostTags(host),
     }, {
-      label: showTags() ? 'Stop showing tags in the list' : 'Show tags in the list', icon: '\u2691',
+      label: showTags() ? 'Stop showing tags in the list' : 'Show tags in the list', icon: '⚑',
       onClick: () => toggleShowTags(),
     }, {
       label: showHeartbeats() ? 'Stop showing last heartbeats' : 'Show last heartbeats', icon: '\u2665',
@@ -5518,10 +5610,16 @@ function renderHostsTab() {
       appsRow = appsGroup(p, appsKey, info);
     }
     let dbRow = null;
+    // Filed databases are drawn inside groupRows() below, nested under
+    // their folder next to this cluster's SSH hosts — dbGroup()'s own
+    // "Databases" heading only lists what is still loose, the same split
+    // an SSH host already gets between its folder and the loose list.
+    let filedDbs = [];
     if (kindShown.db) {
       const dbKey = `db:${groupKeyFor(p)}`;
       const info = dbFor(p);
       if (!info) refreshDbFor(p);
+      filedDbs = taggedDbsFor(p).filter((d) => isFiled(d, groupKeyFor(p)));
       dbRow = dbGroup(p, dbKey, info);
     }
 
@@ -5535,7 +5633,7 @@ function renderHostsTab() {
          * on the node count alone hid exactly the row that was the news.
          */
         ...(() => {
-          const rows = groupRows(groupKeyFor(p), shown, (n) => labelSummary(n));
+          const rows = groupRows(groupKeyFor(p), [...shown, ...filedDbs], (n) => labelSummary(n), p);
           const note = narrowedNote(p, reachable.length);
           if (note) rows.unshift(note);
           // "Apps only" (SSH and K8s both off): there is nothing host-shaped
@@ -6887,9 +6985,351 @@ function noteDbCheck(d, profile, r) {
   dbSeen.set(dbUserKey(d, profile), { database: r.database || '', databases: r.databases || [] });
 }
 
-function defaultsFor(d, profile) {
+export function defaultsFor(d, profile) {
   const key = dbUserKey(d, profile);
-  return dbDefaults(d, { user: savedDbField(key, 'user'), name: savedDbField(key, 'name') }, dbSeen.get(key));
+  return resolveDbLogin(d, {
+    savedLogins: savedLoginsFor(key),
+    preferredId: preferredLoginIdFor(key),
+    saved: { user: savedDbField(key, 'user'), name: savedDbField(key, 'name') },
+    seen: dbSeen.get(key),
+  });
+}
+
+/** This database's saved logins — several db user/name pairs, each optionally pinned to a proxy/home. */
+export function savedLoginsFor(key) { return state.settings.dbSavedLogins?.[key] || []; }
+
+/** Which saved login (by id) to use without asking — empty when none is starred. */
+function preferredLoginIdFor(key) { return state.settings.dbPreferredLogin?.[key] || ''; }
+
+/** Save the currently typed user/name as a new named login, pinned to the profile it was saved under. */
+export async function addSavedLogin(key, { dbUser, dbName, label, profile }) {
+  const entry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    dbUser, dbName: dbName || '', label: label || dbUser,
+    proxy: profile?.proxy || '', home: profile?.homeDir || '',
+  };
+  const dbSavedLogins = { ...(state.settings.dbSavedLogins || {}), [key]: [...savedLoginsFor(key), entry] };
+  state.settings = await window.api.settings.set({ dbSavedLogins });
+  return entry;
+}
+
+/** Drop a saved login — and the preferred mark with it, rather than leaving that id dangling. */
+export async function removeSavedLogin(key, id) {
+  const dbSavedLogins = { ...(state.settings.dbSavedLogins || {}), [key]: savedLoginsFor(key).filter((l) => l.id !== id) };
+  const patch = { dbSavedLogins };
+  if (preferredLoginIdFor(key) === id) {
+    patch.dbPreferredLogin = { ...(state.settings.dbPreferredLogin || {}) };
+    delete patch.dbPreferredLogin[key];
+  }
+  state.settings = await window.api.settings.set(patch);
+}
+
+/** Star (or unstar) a saved login as the one to use without asking. */
+async function setPreferredLogin(key, id) {
+  const current = state.settings.dbPreferredLogin || {};
+  const dbPreferredLogin = { ...current };
+  if (current[key] === id) delete dbPreferredLogin[key];
+  else dbPreferredLogin[key] = id;
+  state.settings = await window.api.settings.set({ dbPreferredLogin });
+}
+
+/** Every saved database profile — a named bundle of several databases, each with its own login. */
+function dbProfiles() { return state.settings.dbProfiles || []; }
+
+/**
+ * Save a multi-select as a profile: one entry per database, using its own
+ * resolved defaults (`defaultsFor()` — a saved login, a tsh db login route,
+ * the one allowed user, whatever the row itself would show) rather than a
+ * live DOM value this handler has no way to read for any row but the one
+ * right-clicked.
+ */
+async function saveDbProfile(name, dbs) {
+  const entries = dbs.map((d) => {
+    const def = defaultsFor(d, { proxy: d.proxy, homeDir: d.home, cluster: d.cluster });
+    return {
+      dbId: d.id, dbName: d.name, protocol: d.protocol, cluster: d.cluster,
+      proxy: def.proxy || d.proxy, home: def.home || d.home,
+      dbUser: def.user, dbNameParam: def.name,
+    };
+  });
+  // 'off' | 'tunnel' | 'login' — see maybeAutoActivateDbProfiles(), which
+  // fires this on its own the next time one of these entries' clusters logs in.
+  const profile = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name, entries, autoActivate: 'off' };
+  const dbProfilesList = [...dbProfiles(), profile];
+  state.settings = await window.api.settings.set({ dbProfiles: dbProfilesList });
+  return profile;
+}
+
+async function deleteDbProfile(id) {
+  state.settings = await window.api.settings.set({ dbProfiles: dbProfiles().filter((p) => p.id !== id) });
+}
+
+async function renameDbProfile(id, name) {
+  state.settings = await window.api.settings.set({ dbProfiles: dbProfiles().map((p) => (p.id === id ? { ...p, name } : p)) });
+}
+
+/** Drop one database out of a profile — the bundle, not the database itself. */
+async function removeDbProfileEntry(profileId, entryIndex) {
+  const dbProfilesList = dbProfiles().map((p) => (p.id === profileId
+    ? { ...p, entries: p.entries.filter((_, i) => i !== entryIndex) }
+    : p));
+  state.settings = await window.api.settings.set({ dbProfiles: dbProfilesList });
+}
+
+/** Edit one entry's login in place — the dbUser/dbNameParam a profile remembered for this database. */
+async function updateDbProfileEntry(profileId, entryIndex, patch) {
+  const dbProfilesList = dbProfiles().map((p) => (p.id === profileId
+    ? { ...p, entries: p.entries.map((e, i) => (i === entryIndex ? { ...e, ...patch } : e)) }
+    : p));
+  state.settings = await window.api.settings.set({ dbProfiles: dbProfilesList });
+}
+
+/**
+ * What a profile actually holds — every database in the bundle, each
+ * editable and removable, with Test/Login/Connect right there. The
+ * profiles dialog itself only ever showed a count; this is what "where do
+ * I maintain the databases in a saved profile" actually needed.
+ */
+function openDbProfileEntriesDialog(profile) {
+  const render = (body) => {
+    clear(body);
+    const p = dbProfiles().find((x) => x.id === profile.id);
+    if (!p || !p.entries.length) {
+      body.append(el('div', { class: 'hint', text: 'This profile has no databases left in it.' }));
+      return;
+    }
+    body.append(...p.entries.map((e, i) => {
+      const userInput = el('input', {
+        type: 'text', value: e.dbUser || '', placeholder: 'db user',
+        style: 'width:110px;font-size:11px;padding:2px 6px;border-radius:var(--radius);'
+          + 'border:1px solid var(--border);background:var(--panel-2);color:var(--text)',
+      });
+      const nameInput = el('input', {
+        type: 'text', value: e.dbNameParam || '', placeholder: 'db name',
+        style: 'width:110px;font-size:11px;padding:2px 6px;border-radius:var(--radius);'
+          + 'border:1px solid var(--border);background:var(--panel-2);color:var(--text)',
+      });
+      const verdict = el('span', { class: 'hint', style: 'margin-left:6px' });
+      for (const input of [userInput, nameInput]) {
+        input.addEventListener('change', async () => {
+          await updateDbProfileEntry(p.id, i, { dbUser: userInput.value.trim(), dbNameParam: nameInput.value.trim() });
+          status(`Updated ${e.dbName} in "${p.name}"`);
+        });
+      }
+      const d = { name: e.dbName, protocol: e.protocol };
+      const prof = { proxy: e.proxy, cluster: e.cluster, homeDir: e.home || null };
+      return el('div', { class: 'wp-row', style: 'align-items:center;flex-wrap:wrap;gap:6px' },
+        el('span', { class: 'wp-k', text: e.dbName }),
+        el('span', { class: 'hint', text: e.cluster || e.proxy || '' }),
+        userInput, nameInput,
+        el('button', {
+          class: 'icon-btn sm', text: '🧪', title: 'Test',
+          onClick: async () => {
+            const r = await window.api.db.test({ name: e.dbName, protocol: e.protocol, proxy: e.proxy },
+              { dbUser: userInput.value.trim(), dbNameParam: nameInput.value.trim(), home: e.home || null })
+              .catch((err) => ({ ok: false, error: err.message }));
+            verdict.textContent = r.ok ? `✓ ${r.currentUser}` : `✗ ${friendlyDbError(r.error)}`;
+          },
+        }),
+        el('button', {
+          class: 'icon-btn sm', text: '🔑', title: 'Login',
+          onClick: () => loginToDb(d, prof, { dbUser: userInput.value.trim(), dbNameParam: nameInput.value.trim() }),
+        }),
+        el('button', {
+          class: 'icon-btn sm', text: '🔌', title: 'Connect',
+          onClick: () => connectDb(d, prof, userInput.value.trim(), nameInput.value.trim()),
+        }),
+        el('button', {
+          class: 'icon-btn sm danger-btn', text: '⌦', title: 'Remove from this profile',
+          onClick: async () => {
+            await removeDbProfileEntry(p.id, i);
+            status(`Removed ${e.dbName} from "${p.name}"`);
+            render(body);
+          },
+        }),
+        verdict);
+    }));
+  };
+  modal({ title: `${profile.name} — databases`, width: 'min(600px, 94vw)', render, buttons: [{ label: 'Close', value: null }] });
+}
+
+async function setProfileAutoActivate(id, mode) {
+  const dbProfilesList = dbProfiles().map((p) => (p.id === id ? { ...p, autoActivate: mode } : p));
+  state.settings = await window.api.settings.set({ dbProfiles: dbProfilesList });
+}
+
+/**
+ * Fires a profile's own `autoActivate` ('tunnel' or 'login') the moment one
+ * of its clusters is newly logged in, rather than waiting for a manual
+ * "Activate" click — only the entries belonging to that cluster, in case a
+ * profile spans more than one, since the others may not be logged in yet.
+ * Called from refreshInventory() with the proxies that just went from
+ * absent/expired to live.
+ */
+async function maybeAutoActivateDbProfiles(newlyLiveProxies) {
+  if (!newlyLiveProxies.size) return;
+  for (const p of dbProfiles()) {
+    if (!['tunnel', 'login', 'certs'].includes(p.autoActivate)) continue;
+    const entries = p.entries.filter((e) => newlyLiveProxies.has(e.proxy));
+    if (!entries.length) continue;
+    await activateDbProfile({ ...p, entries }, p.autoActivate);
+  }
+}
+
+/**
+ * One click for what used to be one row at a time: open a tunnel
+ * (`connectDb()`), or a real session (`loginToDb()`), for every database in
+ * a saved profile. Sequential, not `Promise.all` — several `tsh proxy db`
+ * children starting at once step on each other's status()/toast() text,
+ * and a handful of databases activating half a second apart is not a cost
+ * worth avoiding that for.
+ */
+async function activateDbProfile(profile, mode) {
+  for (const e of profile.entries) {
+    const d = { name: e.dbName, protocol: e.protocol };
+    const p = { proxy: e.proxy, cluster: e.cluster, homeDir: e.home || null };
+    if (mode === 'login') {
+      await loginToDb(d, p, { dbUser: e.dbUser, dbNameParam: e.dbNameParam });
+    } else if (mode === 'certs') {
+      await createDbCerts(d, p, { dbUser: e.dbUser, dbNameParam: e.dbNameParam });
+    } else {
+      await connectDb(d, p, e.dbUser, e.dbNameParam);
+    }
+  }
+  const verb = mode === 'login' ? 'Logged in to' : mode === 'certs' ? 'Created certs for' : 'Opened tunnels for';
+  status(`${verb} ${profile.entries.length} database${profile.entries.length === 1 ? '' : 's'} in ${profile.name}`);
+}
+
+/** The saved-profiles picker — activate one (tunnels or a real login) or delete it. */
+/** The several ways to connect, side by side — there are enough of them now that a short reference earns its own dialog. */
+function openDbHelpDialog() {
+  const rows = [
+    ['Test', 'Opens a tunnel if needed and confirms who/what it answers as. Leaves the tunnel running.'],
+    ['Connect', 'Opens (or reuses) a Teleport tunnel on 127.0.0.1 and brings up the DB Tunnels pane — an address and URL for any external client (DBeaver, pgAdmin, psql by hand…).'],
+    ['Login', 'Like Connect, but also opens a real client session directly here — psql/mysql/etc. if installed, otherwise tsh db connect.'],
+    ['Create certs (tsh db login)', 'Writes local TLS certs for a GUI client already pointed at tsh\'s own cert store. Opens nothing here.'],
+    ['Saved logins (the ★ picker on a row)', 'Several named user/name pairs per database — pick one instead of retyping, star one to use without asking.'],
+    ['Saved profiles', 'A named bundle of several databases, each with its own login — one click opens tunnels, logs in, or creates certs for all of them. Reachable from any database\'s right-click menu, or the DB Tunnels pane\'s own "Profiles…" button. Can auto-activate the moment its cluster logs in.'],
+    ['Change tunnel port…', 'Pin the local port a database\'s tunnel reuses, so a GUI client\'s saved connection keeps working across restarts.'],
+    ['DB Tunnels pane', 'Every open tunnel in one place — click a row for the same detail dialog Connect used to pop immediately.'],
+  ];
+  modal({
+    title: 'Connecting to databases',
+    width: 'min(560px, 94vw)',
+    render: (b) => b.append(...rows.map(([k, v]) => el('div', { style: 'margin-bottom:10px' },
+      el('div', { style: 'font-weight:600;margin-bottom:2px', text: k }),
+      el('div', { class: 'hint', text: v })))),
+    buttons: [{ label: 'Close', value: null }],
+  });
+}
+
+export async function openDbProfilesDialog() {
+  const render = (body) => {
+    clear(body);
+    const list = dbProfiles();
+    if (!list.length) {
+      body.append(el('div', { class: 'hint', text: 'No saved database profiles yet — tick several databases, right-click, and "Save as profile…".' }));
+      return;
+    }
+    body.append(...list.map((p) => {
+      const autoSel = select(
+        [
+          { value: 'off', label: "Don't auto-activate" },
+          { value: 'tunnel', label: 'Auto: open tunnels' },
+          { value: 'login', label: 'Auto: log in' },
+          { value: 'certs', label: 'Auto: create certs' },
+        ],
+        p.autoActivate || 'off',
+        { style: 'font-size:11px;padding:2px 6px', title: 'When any of this profile\'s clusters logs in (or re-logs in), do this on its own' },
+      );
+      const autoVerb = { login: 'log in', certs: 'create certs' };
+      autoSel.addEventListener('change', async () => {
+        await setProfileAutoActivate(p.id, autoSel.value);
+        status(`"${p.name}" ${autoSel.value === 'off' ? 'no longer auto-activates' : `auto-activates (${autoVerb[autoSel.value] || 'tunnels'}) on login`}`);
+      });
+      return el('div', { class: 'watch-profile', style: 'margin-bottom:8px' },
+        el('div', { class: 'wp-row' },
+          el('span', { class: 'wp-k', text: p.name }),
+          el('span', {
+            class: 'wp-v', style: 'cursor:pointer;text-decoration:underline', text: `${p.entries.length} database${p.entries.length === 1 ? '' : 's'}`,
+            title: 'See, edit, test or remove the databases in this profile',
+            onClick: () => openDbProfileEntriesDialog(p),
+          })),
+        el('div', { style: 'display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap' },
+          el('button', {
+            class: 'ghost-btn sm', text: 'Databases…',
+            title: 'See, edit, test or remove the databases in this profile',
+            onClick: () => openDbProfileEntriesDialog(p),
+          }),
+          el('button', {
+            class: 'ghost-btn sm', text: 'Rename…',
+            onClick: async () => {
+              const name = await prompt({
+                title: 'Rename profile', label: 'Name', value: p.name,
+                validate: (v) => (v.trim() ? null : 'Needed'),
+              });
+              if (name === null) return;
+              await renameDbProfile(p.id, name.trim());
+              render(body);
+            },
+          }),
+          el('button', {
+            class: 'ghost-btn sm', text: 'Open tunnels',
+            onClick: async () => { await activateDbProfile(p, 'tunnel'); },
+          }),
+          el('button', {
+            class: 'ghost-btn sm', text: 'Log in to all',
+            onClick: async () => { await activateDbProfile(p, 'login'); },
+          }),
+          el('button', {
+            class: 'ghost-btn sm', text: 'Create certs for all',
+            title: 'tsh db login for each — writes local TLS certs, opens nothing',
+            onClick: async () => { await activateDbProfile(p, 'certs'); },
+          }),
+          el('button', {
+            class: 'ghost-btn sm danger-btn', text: 'Delete',
+            onClick: async () => {
+              if (!await confirm({ title: 'Delete this profile?', message: `"${p.name}" (${p.entries.length} databases) — the databases themselves are untouched.` })) return;
+              await deleteDbProfile(p.id);
+              render(body);
+            },
+          }),
+          autoSel));
+    }));
+  };
+  modal({ title: 'Database profiles', width: 'min(520px, 94vw)', render, buttons: [{ label: 'Close', value: null }] });
+}
+
+/**
+ * A mark per engine, replacing the old 2-letter protocol abbreviation
+ * ("PO", "SQ", "MY"…) that just duplicated the protocol tag right next to
+ * it — this one is spottable at a glance in a long list instead.
+ */
+const DB_ENGINE_ICON = {
+  postgres: '🐘', cockroachdb: '🐘', mysql: '🐬', mariadb: '🐬',
+  mongodb: '🍃', redis: '🟥', sqlserver: '🪟', snowflake: '❄️',
+  dynamodb: '🗄️', cassandra: '👁️', elasticsearch: '🔍', opensearch: '🔍',
+  clickhouse: '🏠',
+};
+export function dbEngineIcon(protocol) { return DB_ENGINE_ICON[protocol] || '🗄️'; }
+
+/**
+ * A tunnel's local port, remembered per (proxy, database, db user) — a
+ * saved GUI client connection keeps working across restarts instead of
+ * landing on a new random port every time. Only a preference: dbproxy.js's
+ * ensure() falls back to a random free port on its own if this one is
+ * taken by something else, so a collision self-corrects rather than
+ * failing, and the correction is remembered here in turn.
+ */
+function tunnelPortKey(proxy, dbName, dbUser) { return `${proxy || ''}\u0000${dbName}\u0000${dbUser}`; }
+function reservedPortFor(proxy, dbName, dbUser) {
+  return state.settings.dbTunnelPorts?.[tunnelPortKey(proxy, dbName, dbUser)] || 0;
+}
+async function rememberPort(proxy, dbName, dbUser, port) {
+  if (!port || reservedPortFor(proxy, dbName, dbUser) === port) return;
+  const key = tunnelPortKey(proxy, dbName, dbUser);
+  const dbTunnelPorts = { ...(state.settings.dbTunnelPorts || {}), [key]: port };
+  state.settings = await window.api.settings.set({ dbTunnelPorts });
 }
 
 /**
@@ -6899,25 +7339,104 @@ function defaultsFor(d, profile) {
  * client, and the CLI client opened on it. It stays up until stopped or
  * ServerLife quits.
  */
-async function connectDb(d, profile, dbUser, dbNameParam) {
+export async function connectDb(d, profile, dbUser, dbNameParam, override = {}) {
   if (!dbUser) return toast('Enter a database user first', 'error');
-  const ref = { name: d.name, protocol: d.protocol, proxy: profile.proxy };
+  // A saved login can pin a proxy/home (Phase 2's multi-proxy answer) —
+  // falls back to the row's own profile exactly as before when it does not.
+  const effProxy = override.proxy || profile.proxy;
+  const effHome = override.home || profile.homeDir || null;
+  const ref = { name: d.name, protocol: d.protocol, proxy: effProxy };
+  const preferredPort = reservedPortFor(effProxy, d.name, dbUser);
   status(`Opening a tunnel to ${d.name} as ${dbUser}…`, 30000);
   let tunnel;
   try {
-    tunnel = await window.api.db.ensure(ref, { dbUser, dbNameParam });
+    tunnel = await window.api.db.ensure(ref, { dbUser, dbNameParam, home: effHome, preferredPort, protocol: d.protocol });
   } catch (err) {
     status('');
     return toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error');
   }
+  rememberPort(effProxy, d.name, dbUser, tunnel.port);
   ensureTunnelPolling();
-  let check = null;
   if (['postgres', 'mysql'].includes(d.protocol)) {
-    check = await window.api.db.test(ref, { dbUser, dbNameParam }).catch((err) => ({ ok: false, error: err.message }));
+    const check = await window.api.db.test(ref, { dbUser, dbNameParam, home: effHome }).catch((err) => ({ ok: false, error: err.message }));
     noteDbCheck(d, profile, check);
   }
   status('');
-  openTunnelDialog(d, profile, { ...tunnel, dbUser, dbNameParam, check });
+  // One pane for every open tunnel (dbtunnelspane.js) instead of a dialog
+  // per connect — a bulk "Open tunnels for N" used to pop N of these in a
+  // row. The same detail dialog is still one click away: the pane's own
+  // row opens it (openTunnelDialogForStatus(), below).
+  const { openDbTunnelsPane } = await import('./dbtunnelspane.js');
+  await openDbTunnelsPane();
+}
+
+/**
+ * The detail dialog (openTunnelDialog, below) for a tunnel the DB Tunnels
+ * pane already knows about from dbproxy.status() — not a row this module's
+ * own rendering drew, so it has no live `check` result and no saved-login
+ * override to reflect; just the address, user, database and URL.
+ */
+export async function openTunnelDialogForStatus(d, profile, t) {
+  return openTunnelDialog(d, profile, { ...t, check: null });
+}
+
+/**
+ * A real, interactive session over the tunnel instead of one left dangling
+ * for an external GUI client — exactly the "Open psql"/"Open tsh db
+ * connect" choice openTunnelDialog() already offers, just reachable in one
+ * click (the row's own Login button, or a saved-login row) instead of two
+ * clicks behind that dialog. `proxy`/`home` override `profile`'s own when
+ * a saved login pins one; `tsh db connect`'s own fallback path
+ * (openDbConnect()) only honours the proxy override — it runs `tsh`
+ * directly in a terminal pane rather than through dbproxy.js's env, so a
+ * pinned home has no effect there, a known gap smaller than building it a
+ * second login mechanism of its own.
+ */
+export async function loginToDb(d, profile, { dbUser, dbNameParam, proxy, home } = {}) {
+  if (!dbUser) return toast('Enter a database user first', 'error');
+  const effProxy = proxy || profile.proxy;
+  const effHome = home || profile.homeDir || null;
+  const ref = { name: d.name, protocol: d.protocol, proxy: effProxy };
+  const preferredPort = reservedPortFor(effProxy, d.name, dbUser);
+  status(`Logging in to ${d.name} as ${dbUser}…`, 30000);
+  let tunnel;
+  try {
+    tunnel = await window.api.db.ensure(ref, { dbUser, dbNameParam, home: effHome, preferredPort, protocol: d.protocol });
+  } catch (err) {
+    status('');
+    return toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error');
+  }
+  rememberPort(effProxy, d.name, dbUser, tunnel.port);
+  ensureTunnelPolling();
+  status('');
+  const bins = await window.api.db.binStatus().catch(() => ({}));
+  const client = tunnelClient(d.protocol, { port: tunnel.port, user: dbUser, name: dbNameParam }, bins);
+  if (client) return openDbPane(d, client.command, client.args, `${client.tool} on ${d.name}, through ${TUNNEL_HOST}:${tunnel.port}`);
+  return openDbConnect(d, { ...profile, proxy: effProxy }, dbUser, dbNameParam);
+}
+
+/**
+ * `tsh db login` only — writes the local certs and returns, rather than
+ * opening a tunnel (`connectDb()`) or a real session (`loginToDb()`). For
+ * a GUI client already pointed at tsh's own cert store, or simply to get
+ * the certs in place without ServerLife opening anything of its own.
+ */
+export async function createDbCerts(d, profile, { dbUser, dbNameParam, proxy, home } = {}) {
+  if (!dbUser) return toast('Enter a database user first', 'error');
+  const effProxy = proxy || profile.proxy;
+  const effHome = home || profile.homeDir || null;
+  status(`Creating certs for ${d.name} as ${dbUser}…`, 20000);
+  try {
+    await window.api.db.login(
+      { name: d.name, protocol: d.protocol, proxy: effProxy },
+      { dbUser, dbNameParam, cluster: profile.cluster, home: effHome },
+    );
+    status('');
+    toast(`Certs ready for ${d.name} — any tsh-aware client can use them now`, 'success');
+  } catch (err) {
+    status('');
+    toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error');
+  }
 }
 
 /** An open tunnel's address, user, database and URL, each copyable; open a client on it, or stop it. */
@@ -6961,13 +7480,58 @@ async function openTunnelDialog(d, profile, t) {
       {
         label: 'Stop tunnel', class: 'ghost-btn danger-btn',
         onClick: async ({ close }) => {
-          await window.api.db.stop(ref, { dbUser: t.dbUser, dbNameParam: t.dbNameParam });
+          // `t.home` — the actual home this tunnel is running under (from
+          // ensure()'s own effHome, or dbproxy.status() for one opened
+          // earlier) — not profile.homeDir, which the "tunnel live" tag's
+          // own click passes this dialog unmodified even when a saved
+          // login pinned a different home than the row's own profile.
+          await window.api.db.stop(ref, { dbUser: t.dbUser, dbNameParam: t.dbNameParam, home: t.home ?? profile.homeDir ?? null });
           refreshTunnelStatus();
           close(null);
           status(`Closed the tunnel to ${d.name}`);
         },
       },
       url ? { label: 'Copy URL', onClick: () => { window.api.clipboard.write(url); status('Copied ' + url); } } : null,
+      {
+        label: 'Change port…',
+        title: 'Restart this tunnel on a different local port — remembered for next time too',
+        onClick: async ({ close }) => {
+          const effProxy = profile.proxy;
+          const effHome = t.home ?? profile.homeDir ?? null;
+          const current = reservedPortFor(effProxy, d.name, t.dbUser) || t.port;
+          const value = await prompt({
+            title: 'Tunnel port', label: 'Local port (1–65535), blank to let tsh pick',
+            value: current ? String(current) : '', placeholder: 'e.g. 61111',
+            validate: (v) => {
+              if (!v.trim()) return null;
+              const n = Number(v.trim());
+              return Number.isInteger(n) && n > 0 && n < 65536 ? null : 'Needs to be a port number, 1–65535';
+            },
+          });
+          if (value === null) return;
+          const port = value.trim() ? Number(value.trim()) : 0;
+          if (port) await rememberPort(effProxy, d.name, t.dbUser, port);
+          else {
+            const dbTunnelPorts = { ...(state.settings.dbTunnelPorts || {}) };
+            delete dbTunnelPorts[tunnelPortKey(effProxy, d.name, t.dbUser)];
+            state.settings = await window.api.settings.set({ dbTunnelPorts });
+          }
+          status(`Restarting the tunnel to ${d.name} on ${port ? 'port ' + port : 'a tsh-picked port'}…`);
+          await window.api.db.stop({ name: d.name, proxy: effProxy }, { dbUser: t.dbUser, dbNameParam: t.dbNameParam, home: effHome });
+          const newTunnel = await window.api.db.ensure(
+            { name: d.name, protocol: d.protocol, proxy: effProxy },
+            { dbUser: t.dbUser, dbNameParam: t.dbNameParam, home: effHome, preferredPort: port || undefined, protocol: d.protocol },
+          );
+          close(null);
+          refreshTunnelStatus();
+          status(`${d.name} tunnel now on port ${newTunnel.port}`);
+        },
+      },
+      {
+        label: 'All tunnels…',
+        title: 'Every open database tunnel, in one searchable pane',
+        onClick: async ({ close }) => { close(null); const m = await import('./dbtunnelspane.js'); await m.openDbTunnelsPane(); },
+      },
       { label: 'Close', value: null },
       client
         ? {
@@ -7170,6 +7734,26 @@ export function refreshDbFor(profile) {
 }
 
 /**
+ * A database from `dbFor()`'s cache, tagged the same way a kube context or
+ * Teleport node already is: `kind`/`groupKey`/`cluster`/`id` are what
+ * `hostKey()`/`hostPrefKey()` (folders.js, sidebar.js, store.js) and
+ * `wireHostDrag()` need to treat it as a filable, draggable thing, rather
+ * than the bare `{name, protocol, uri, ...}` `tsh db ls` itself returns.
+ * One place to tag it so `dbGroup()` and `hostsInGroup()` can't disagree.
+ */
+export function taggedDbsFor(profile) {
+  const info = dbFor(profile);
+  const groupKey = groupKeyFor(profile);
+  return (info?.dbs || []).map((d) => ({
+    ...d, kind: 'db', groupKey, cluster: profile.cluster, id: `db:${groupKey}:${d.name}`,
+    // So a profile saved from a multi-select (dbProfiles) can reconstruct
+    // which cluster/home each entry belongs to without needing the live
+    // `profile` object kept around — the row itself carries it.
+    proxy: profile.proxy, home: profile.homeDir || null,
+  }));
+}
+
+/**
  * Translates a few common engine errors into what to actually fix, instead
  * of a toast that just repeats a driver message someone has to already
  * understand Postgres/MySQL to parse. The raw message is kept alongside
@@ -7198,7 +7782,7 @@ function friendlyDbError(message) {
  * self-hosted database's actual database name is never reported to
  * Teleport at all.
  */
-function dbUserKey(d, profile) { return `${profile.proxy}\u0000${d.name}`; }
+export function dbUserKey(d, profile) { return `${profile.proxy}\u0000${d.name}`; }
 function savedDbField(key, field) { return state.settings.dbUserChoices?.[key]?.[field] || ''; }
 function saveDbField(key, field, value) {
   const stored = state.settings.dbUserChoices?.[key];
@@ -7212,12 +7796,194 @@ function saveDbField(key, field, value) {
   window.api.settings.set({ dbUserChoices }).catch(() => {});
 }
 
-export function dbRow(d, profile) {
+/**
+ * A database row's right-click. With two or more databases ticked, this is
+ * a bulk menu over all of them — "nothing happens" otherwise, since
+ * `dbRow()` had no `contextmenu` listener at all until this — mirroring
+ * the SSH host pattern (`onHostContextMenu`'s own `checkedHostObjects()`
+ * bulk branch) rather than inventing a second one.
+ */
+function onDbContextMenu(e, d, profile) {
+  e.preventDefault();
+  e.stopPropagation();
+  const checkedDbs = checkedHostObjects().filter((h) => h.kind === 'db');
+  if (checkedDbs.length > 1 && checkedDbs.some((h) => h.id === d.id)) {
+    contextMenu(e.clientX, e.clientY, [
+      { label: `${checkedDbs.length} databases selected`, heading: true },
+      {
+        label: `Open tunnels for ${checkedDbs.length}`,
+        title: 'A tunnel works for every one of these — any client, any protocol',
+        onClick: async () => {
+          for (const h of checkedDbs) {
+            const def = defaultsFor(h, { proxy: h.proxy, homeDir: h.home, cluster: h.cluster });
+            await connectDb(h, { proxy: h.proxy, homeDir: h.home, cluster: h.cluster }, def.user, def.name);
+          }
+        },
+      },
+      {
+        label: 'Save as profile…', icon: '☆',
+        title: 'One login per database, using what each row already shows — a saved login, a tsh db login route, or the one user Teleport allows',
+        onClick: async () => {
+          const name = await prompt({
+            title: 'Save as a database profile', label: 'Name', placeholder: 'e.g. demo cluster',
+            validate: (v) => (v.trim() ? null : 'Needed, so it is tellable apart from the others'),
+          });
+          if (name === null) return;
+          const saved = await saveDbProfile(name.trim(), checkedDbs);
+          status(`Saved ${saved.entries.length} databases as "${name.trim()}"`);
+        },
+      },
+      {
+        label: `Log in to ${checkedDbs.length}`,
+        onClick: async () => {
+          for (const h of checkedDbs) {
+            const def = defaultsFor(h, { proxy: h.proxy, homeDir: h.home, cluster: h.cluster });
+            await loginToDb(h, { proxy: h.proxy, homeDir: h.home, cluster: h.cluster }, { dbUser: def.user, dbNameParam: def.name });
+          }
+        },
+      },
+      {
+        label: `Create certs for ${checkedDbs.length}`,
+        title: 'tsh db login for each — writes local TLS certs, opens nothing here',
+        onClick: async () => {
+          for (const h of checkedDbs) {
+            const def = defaultsFor(h, { proxy: h.proxy, homeDir: h.home, cluster: h.cluster });
+            await createDbCerts(h, { proxy: h.proxy, homeDir: h.home, cluster: h.cluster }, { dbUser: def.user, dbNameParam: def.name });
+          }
+        },
+      },
+      { sep: true },
+      { label: 'Saved profiles…', onClick: () => openDbProfilesDialog() },
+    ]);
+    return;
+  }
+  const key = dbUserKey(d, profile);
+  const def = defaultsFor(d, profile);
+  contextMenu(e.clientX, e.clientY, [
+    { label: d.name, heading: true },
+    {
+      label: 'Open a tunnel (Connect)',
+      title: 'Works for any client, on every protocol — the one action that always applies',
+      onClick: () => connectDb(d, profile, def.user, def.name),
+    },
+    {
+      label: 'Save login…',
+      onClick: async () => {
+        if (!def.user) return toast('Nothing to save — type a database user on the row first', 'error');
+        const label = await prompt({
+          title: 'Save this login', label: 'Label', value: def.user, placeholder: 'e.g. read-only',
+          validate: (v) => (v.trim() ? null : 'Needed, so it is tellable apart from the others'),
+        });
+        if (label === null) return;
+        await addSavedLogin(key, { dbUser: def.user, dbName: def.name, label: label.trim(), profile });
+        status(`Saved ${label.trim()} for ${d.name}`);
+        renderSidebar();
+      },
+    },
+    {
+      label: 'Test',
+      title: 'Open a Teleport-authenticated tunnel and confirm which database user it answers as',
+      onClick: async () => {
+        if (!def.user) return toast('Nothing to test — type a database user on the row first', 'error');
+        status(`Testing ${d.name} as ${def.user}…`);
+        try {
+          const ref = { name: d.name, protocol: d.protocol, proxy: def.proxy || profile.proxy };
+          const r = await window.api.db.test(ref, { dbUser: def.user, dbNameParam: def.name, home: def.home || profile.homeDir || null });
+          noteDbCheck(d, profile, r);
+          if (r.ok) toast(`${d.name}: healthy, connected as ${r.currentUser}${r.database ? ` to ${r.database}` : ''}`, 'success');
+          else toast(`${d.name}: ${friendlyDbError(r.error)}`, 'error');
+          ensureTunnelPolling();
+        } catch (err) { toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error'); }
+      },
+    },
+    { label: 'Log in now', title: 'Opens a real psql/mysql/etc. session directly', onClick: () => loginToDb(d, profile, { dbUser: def.user, dbNameParam: def.name }) },
+    {
+      label: 'Create certs (tsh db login)',
+      title: 'Writes local TLS certs for a GUI client already pointed at tsh\'s cert store — opens nothing here',
+      onClick: () => createDbCerts(d, profile, { dbUser: def.user, dbNameParam: def.name }),
+    },
+    {
+      label: 'Change tunnel port…',
+      title: `Pin the local port this database's tunnel reuses — currently ${reservedPortFor(profile.proxy, d.name, def.user) || 'picked by tsh'}`,
+      onClick: async () => {
+        if (!def.user) return toast('Pick a database user first — the port is remembered per user', 'error');
+        const effProxy = profile.proxy;
+        const current = reservedPortFor(effProxy, d.name, def.user);
+        const value = await prompt({
+          title: 'Tunnel port', label: 'Local port (1–65535), blank to let tsh pick',
+          value: current ? String(current) : '', placeholder: 'e.g. 61111',
+          validate: (v) => {
+            if (!v.trim()) return null;
+            const n = Number(v.trim());
+            return Number.isInteger(n) && n > 0 && n < 65536 ? null : 'Needs to be a port number, 1–65535';
+          },
+        });
+        if (value === null) return;
+        const port = value.trim() ? Number(value.trim()) : 0;
+        if (port) await rememberPort(effProxy, d.name, def.user, port);
+        else {
+          const dbTunnelPorts = { ...(state.settings.dbTunnelPorts || {}) };
+          delete dbTunnelPorts[tunnelPortKey(effProxy, d.name, def.user)];
+          state.settings = await window.api.settings.set({ dbTunnelPorts });
+        }
+        status(port ? `${d.name} will try to reuse port ${port}` : `${d.name} will let tsh pick a port`);
+      },
+    },
+    { sep: true },
+    { label: 'Saved profiles…', onClick: () => openDbProfilesDialog() },
+    { label: 'Open tunnels pane', onClick: async () => { const m = await import('./dbtunnelspane.js'); await m.openDbTunnelsPane(); } },
+    { label: 'Help: connecting to databases…', icon: '?', onClick: () => openDbHelpDialog() },
+  ]);
+}
+
+export function dbRow(d, profile, opts = {}) {
+  // Resolved back to the object by checkedHostObjects() (the same
+  // mechanism every host row already uses for bulk actions) — without
+  // this, a ticked database id has nothing to resolve to, the way a
+  // ticked-but-no-longer-drawn host id already resolves to nothing.
+  drawnHosts.set(d.id, d);
+  const checked = state.checkedHosts.has(d.id);
+  const ck = el('input', { type: 'checkbox', class: 'ck', title: 'Select for bulk actions' });
+  ck.checked = checked;
+  ck.addEventListener('click', (e) => e.stopPropagation());
+  ck.addEventListener('change', () => {
+    ck.checked ? state.checkedHosts.add(d.id) : state.checkedHosts.delete(d.id);
+    state.emit('checked');
+    updateStatusBar();
+  });
+  // Compact, and on the name line rather than lost among Test/Login/Connect
+  // further right — a one-click export doesn't need its own full-width
+  // button, and the trailing cluster was wide enough to need horizontal
+  // scrolling in anything but a wide sidebar. `userInput`/`nameInput` are
+  // declared further down; the closure only reads them once clicked, by
+  // which point they exist.
+  const exportBtn = el('button', {
+    class: 'icon-btn sm', text: '⇧',
+    title: 'Export to… — a one-click connection file for an external database GUI (DBeaver, …)',
+    onClick: (e) => { e.stopPropagation(); openDbExportMenu(e, d, profile, userInput.value.trim(), nameInput.value.trim()); },
+  });
   const line = el('div', { class: 'sb-line' },
-    el('span', { class: 'gico', text: (d.protocol || 'db').slice(0, 2).toUpperCase() }),
+    ck,
+    el('span', { class: 'gico', title: d.protocol || 'database', text: dbEngineIcon(d.protocol) }),
     el('span', { class: 'sb-item-label', text: d.name }),
-    el('span', { class: 'tag', text: d.protocol || 'db' }));
-  const row = el('div', { class: 'sb-item db-item-row' }, line);
+    el('span', { class: 'tag', text: d.protocol || 'db' }),
+    exportBtn);
+  const row = el('div', {
+    class: 'sb-item db-item-row' + (opts.folder ? ' in-folder' : ''),
+    // Same `--depth` convention hostRow()/kubeClusterHostRow() draw their
+    // folder nesting from (sidebar.js's own `.in-folder`/`.nested` CSS,
+    // styles.css) — a filed database needs to indent exactly as deep as
+    // the SSH hosts beside it in the same folder, not its own scheme.
+    style: opts.depth ? `--depth:${opts.depth}` : null,
+  }, line);
+  // Filed the same way an SSH host or kube cluster is — into a folder that
+  // already holds this cluster's hosts, since a database's groupKey is the
+  // same cluster group. Needs `d.groupKey`/`d.id` (taggedDbsFor() in both
+  // call sites, dbGroup() here and hostspane.js's dbSection), so a bare,
+  // untagged db object — there should not be one — is left undraggable
+  // rather than dragging with a key nothing can file it under.
+  if (d.groupKey) wireHostDrag(row, d, d.groupKey);
+  row.addEventListener('contextmenu', (e) => onDbContextMenu(e, d, profile));
 
   // A real, polled answer to "is a tunnel open for this one right now" —
   // see tunnelFor()'s own doc comment for why this was otherwise invisible.
@@ -7236,6 +8002,28 @@ export function dbRow(d, profile) {
         if (tunnel.kind === 'proxy') return openTunnelDialog(d, profile, tunnel);
         await window.api.db.exportStop(d.name);
         refreshTunnelStatus();
+      },
+    }));
+  } else if (d.route?.user) {
+    // `d.route` — dbproxy.js's own name for an existing `tsh db login` —
+    // is otherwise invisible here: a cert this database already has, with
+    // no tunnel open, was indistinguishable from one that has never been
+    // logged in to at all. Clicking it opens the same details dialog the
+    // DB Tunnels pane's cert rows use, cert file paths included — not just
+    // a tooltip saying a cert exists.
+    line.append(el('span', {
+      class: 'tag', style: 'cursor:pointer',
+      title: `A cert already exists for this database (${d.route.user}${d.route.database ? '/' + d.route.database : ''}) — click for the local cert file paths. No tunnel open; Log in or Connect to open one.`,
+      text: '🔑 cert',
+      onClick: async (e) => {
+        e.stopPropagation();
+        const m = await import('./dbtunnelspane.js');
+        await m.openRowDetail({
+          kind: 'cert', resourceName: d.name, protocol: d.protocol, allowedUsers: d.allowedUsers || [],
+          dbUser: d.route.user, dbNameParam: d.route.database,
+          proxy: profile.proxy, cluster: profile.cluster, home: profile.homeDir,
+          route: d.route,
+        });
       },
     }));
   }
@@ -7264,19 +8052,27 @@ export function dbRow(d, profile) {
     route: 'from your tsh db login for this database',
     only: 'the only database user Teleport allows you here',
     server: 'the database a Test landed in',
+    preferred: 'your preferred (★) saved login',
+    'saved-login': 'your most recently saved login',
+    default: 'a blank name here connects as your username, which usually doesn\'t exist — "postgres" always does',
   };
+  // Which saved login, if any, the fields below currently reflect — null
+  // for "Custom…", typed by hand. Read at click time by Login/Connect/Test
+  // so a login that pins a proxy/home (Phase 2's multi-proxy answer) is
+  // honoured without the row's own profile ever changing.
+  let activeLogin = savedLoginsFor(key).find((l) => l.id === def.loginId) || null;
   const userInput = el('input', {
     type: 'text', placeholder: 'db user (required)', list: suggestions.length ? datalistId : undefined,
     title: 'Which database user to test/connect as'
       + (fromWhere[def.userFrom] ? ` — filled in: ${fromWhere[def.userFrom]}` : ' — type the real one; Teleport can\'t know it for a self-hosted database'),
-    style: `width:96px;${fieldStyle}`,
+    style: `width:70px;${fieldStyle}`,
   });
   userInput.value = def.user;
   const nameInput = el('input', {
     type: 'text', placeholder: 'db name (optional)', list: namesId,
     title: 'Which database to test/connect to'
       + (fromWhere[def.nameFrom] ? ` — filled in: ${fromWhere[def.nameFrom]}` : ' — a Test lists the ones the server has'),
-    style: `width:112px;${fieldStyle}`,
+    style: `width:82px;${fieldStyle}`,
   });
   nameInput.value = def.name;
   const nameList = el('datalist', { id: namesId },
@@ -7286,52 +8082,181 @@ export function dbRow(d, profile) {
     // `change` (blur/Enter), not `input` — a settings write per keystroke
     // would be one disk write per character typed.
   }
-  userInput.addEventListener('change', () => saveDbField(key, 'user', userInput.value.trim()));
-  nameInput.addEventListener('change', () => saveDbField(key, 'name', nameInput.value.trim()));
+  userInput.addEventListener('change', () => { activeLogin = null; saveDbField(key, 'user', userInput.value.trim()); });
+  nameInput.addEventListener('change', () => { activeLogin = null; saveDbField(key, 'name', nameInput.value.trim()); });
 
-  line.append(el('div', { style: 'display:flex;gap:6px;margin-left:auto;align-items:center' },
+  // Several named logins for one database (Phase 2) — a picker only once
+  // there is more than one thing to pick between; a database nobody has
+  // saved a login for still works exactly as it did before this existed.
+  const logins = savedLoginsFor(key);
+  let loginSelect = null;
+  let starBtn = null;
+  const syncStar = () => {
+    if (!starBtn) return;
+    const starred = activeLogin && preferredLoginIdFor(key) === activeLogin.id;
+    starBtn.textContent = starred ? '★' : '☆';
+    starBtn.title = activeLogin
+      ? (starred ? `${activeLogin.label} is used without asking — click to unstar` : `Use ${activeLogin.label} without asking, on reconnect`)
+      : 'Pick a saved login first';
+    starBtn.disabled = !activeLogin;
+  };
+  // Hidden rather than shrunk: with a saved login selected, the dropdown
+  // already names the identity these fields would otherwise repeat right
+  // beside it — the row was wide enough to force the sidebar open just to
+  // see Login/Connect. "Custom…" (or no saved logins yet) still shows them,
+  // typing still works exactly as it did before any of this existed.
+  const syncFieldVisibility = () => {
+    const hide = !!(logins.length && activeLogin);
+    userInput.style.display = hide ? 'none' : '';
+    nameInput.style.display = hide ? 'none' : '';
+  };
+  if (logins.length) {
+    loginSelect = select(
+      [{ value: '', label: 'Custom…' }, ...logins.map((l) => ({ value: l.id, label: l.label }))],
+      activeLogin?.id || '',
+      {
+        style: `max-width:104px;${fieldStyle}`,
+        title: 'A saved login for this database, or Custom… to type your own',
+      },
+    );
+    loginSelect.addEventListener('click', (e) => e.stopPropagation());
+    loginSelect.addEventListener('change', () => {
+      activeLogin = logins.find((l) => l.id === loginSelect.value) || null;
+      if (activeLogin) {
+        userInput.value = activeLogin.dbUser || '';
+        nameInput.value = activeLogin.dbName || '';
+      }
+      syncStar();
+      syncFieldVisibility();
+    });
+    starBtn = el('button', {
+      class: 'ghost-btn sm', style: 'padding:0 6px',
+      onClick: (e) => { e.stopPropagation(); if (activeLogin) setPreferredLogin(key, activeLogin.id).then(() => { syncStar(); renderSidebar(); }); },
+    });
+    syncStar();
+    syncFieldVisibility();
+  }
+  const saveLoginBtn = el('button', {
+    class: 'icon-btn sm', text: '💾', title: 'Save the user/name above as a new named login for this database',
+    onClick: async (e) => {
+      e.stopPropagation();
+      const dbUser = userInput.value.trim();
+      if (!dbUser) return toast('Enter a database user first', 'error');
+      const label = await prompt({
+        title: 'Save this login', label: 'Label', value: dbUser, placeholder: 'e.g. read-only',
+        validate: (v) => (v.trim() ? null : 'Needed, so it is tellable apart from the others'),
+      });
+      if (label === null) return;
+      await addSavedLogin(key, { dbUser, dbName: nameInput.value.trim(), label: label.trim(), profile });
+      status(`Saved ${label.trim()} for ${d.name}`);
+      renderSidebar();
+    },
+  });
+  const testBtn = el('button', {
+    class: 'icon-btn sm', text: '🧪',
+    title: 'Test — open a Teleport-authenticated tunnel and confirm which database user it answers as',
+    onClick: async (e) => {
+      e.stopPropagation();
+      const dbUser = userInput.value.trim();
+      const dbNameParam = nameInput.value.trim();
+      if (!dbUser) return toast('Enter a database user first', 'error');
+      status(`Testing ${d.name} as ${dbUser}…`);
+      try {
+        const ref = { name: d.name, protocol: d.protocol, proxy: activeLogin?.proxy || profile.proxy };
+        const r = await window.api.db.test(ref, { dbUser, dbNameParam, home: activeLogin?.home || profile.homeDir || null });
+        noteDbCheck(d, profile, r);
+        if (r.ok) {
+          toast(`${d.name}: healthy, connected as ${r.currentUser}${r.database ? ` to ${r.database}` : ''}`, 'success');
+          nameList.replaceChildren(...(r.databases || []).map((n) => el('option', { value: n })));
+          if (!nameInput.value.trim() && r.database) nameInput.value = r.database;
+        } else toast(`${d.name}: ${friendlyDbError(r.error)}`, 'error');
+        ensureTunnelPolling();
+      } catch (err) { toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error'); }
+    },
+  });
+  const loginBtn = el('button', {
+    class: 'icon-btn sm', text: '🔑',
+    title: 'Login — a real psql/mysql/etc. session (or tsh db connect) opened directly on the tunnel',
+    onClick: (e) => {
+      e.stopPropagation();
+      loginToDb(d, profile, {
+        dbUser: userInput.value.trim(), dbNameParam: nameInput.value.trim(),
+        proxy: activeLogin?.proxy, home: activeLogin?.home,
+      });
+    },
+  });
+  const connectBtn = el('button', {
+    class: 'icon-btn sm', text: '🔌',
+    title: 'Connect — open a Teleport tunnel on 127.0.0.1 for any external client (DBeaver, pgAdmin, psql by hand…)',
+    onClick: (e) => {
+      e.stopPropagation();
+      connectDb(d, profile, userInput.value.trim(), nameInput.value.trim(), { proxy: activeLogin?.proxy, home: activeLogin?.home });
+    },
+  });
+
+  // Every action still one click away, just narrower — icon buttons with a
+  // full explanation in the tooltip, instead of either text labels wide
+  // enough to force the sidebar open, or dropping any of them into a menu.
+  // Connect (a tunnel — works for any client, on every protocol
+  // ServerLife lists an engine icon for) leads, same as the context menu
+  // below — it's the one action that always applies, so it isn't buried
+  // after Test/Save.
+  line.append(el('div', { style: 'display:flex;gap:4px;margin-left:auto;align-items:center' },
+    loginSelect,
+    starBtn,
     userInput,
     nameInput,
     suggestions.length ? el('datalist', { id: datalistId }, ...suggestions.map((u) => el('option', { value: u }))) : null,
     nameList,
-    el('button', {
-      class: 'ghost-btn sm', text: 'Test',
-      title: 'Open a Teleport-authenticated tunnel and confirm which database user it answers as',
-      onClick: async (e) => {
-        e.stopPropagation();
-        const dbUser = userInput.value.trim();
-        const dbNameParam = nameInput.value.trim();
-        if (!dbUser) return toast('Enter a database user first', 'error');
-        status(`Testing ${d.name} as ${dbUser}…`);
-        try {
-          const r = await window.api.db.test({ name: d.name, protocol: d.protocol, proxy: profile.proxy }, { dbUser, dbNameParam });
-          noteDbCheck(d, profile, r);
-          if (r.ok) {
-            toast(`${d.name}: healthy, connected as ${r.currentUser}${r.database ? ` to ${r.database}` : ''}`, 'success');
-            // The server's own databases, for the name field; and the one it
-            // landed in, when none was named.
-            nameList.replaceChildren(...(r.databases || []).map((n) => el('option', { value: n })));
-            if (!nameInput.value.trim() && r.database) nameInput.value = r.database;
-          } else toast(`${d.name}: ${friendlyDbError(r.error)}`, 'error');
-          // Test leaves the tunnel open on purpose (dbproxy.js reuses it) —
-          // worth showing immediately rather than waiting for the next poll.
-          ensureTunnelPolling();
-        } catch (err) { toast(`${d.name}: ${friendlyDbError(err.message)}`, 'error'); }
+    connectBtn,
+    loginBtn,
+    testBtn,
+    saveLoginBtn));
+  // Each saved login visible and clickable in the tree itself, not only
+  // from the picker above — nested right under this database's own row,
+  // wherever that row is drawn (loose, or filed into a folder), so a login
+  // is reachable without opening anything first.
+  if (!logins.length) return row;
+  const depth = (opts.depth || 0) + 1;
+  return el('div', { class: 'db-tree' }, row, ...logins.map((l) => dbLoginRow(d, profile, key, l, depth)));
+}
+
+/** One saved login, as its own row — clicking it logs in directly, no need to touch the fields above first. */
+function dbLoginRow(d, profile, key, login, depth) {
+  const starred = preferredLoginIdFor(key) === login.id;
+  const row = el('div', {
+    class: 'sb-item db-login-row',
+    style: `--depth:${depth}`,
+    title: `${login.dbUser}${login.dbName ? ' / ' + login.dbName : ''}`
+      + (login.proxy ? `, via ${login.proxy}` : '') + (starred ? ' — used without asking' : ''),
+  }, el('div', { class: 'sb-line' },
+    el('span', { class: 'gico', text: starred ? '★' : '◦' }),
+    el('span', { class: 'sb-item-label', text: login.label }),
+    el('span', { class: 'tag', text: login.dbUser })));
+  row.addEventListener('click', (e) => {
+    e.stopPropagation();
+    loginToDb(d, profile, { dbUser: login.dbUser, dbNameParam: login.dbName, proxy: login.proxy, home: login.home });
+  });
+  row.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    contextMenu(e.clientX, e.clientY, [
+      { label: login.label, heading: true },
+      {
+        label: starred ? 'Stop using without asking' : 'Use without asking (★)',
+        onClick: () => setPreferredLogin(key, login.id).then(() => renderSidebar()),
       },
-    }),
-    el('button', {
-      class: 'ghost-btn sm', text: 'Connect',
-      title: 'Open a Teleport tunnel on 127.0.0.1 — its address and URL for any client, and psql/mysql opened on it',
-      onClick: (e) => {
-        e.stopPropagation();
-        connectDb(d, profile, userInput.value.trim(), nameInput.value.trim());
+      {
+        label: 'Open a tunnel (Connect)',
+        onClick: () => connectDb(d, profile, login.dbUser, login.dbName, { proxy: login.proxy, home: login.home }),
       },
-    }),
-    el('button', {
-      class: 'ghost-btn sm', text: 'Export to…',
-      title: 'Write a one-click connection file for an external database GUI (DBeaver, …)',
-      onClick: (e) => { e.stopPropagation(); openDbExportMenu(e, d, profile, userInput.value.trim(), nameInput.value.trim()); },
-    })));
+      { sep: true },
+      {
+        label: 'Remove this saved login', icon: '⌦',
+        onClick: () => removeSavedLogin(key, login.id).then(() => renderSidebar()),
+      },
+    ]);
+  });
   return row;
 }
 
@@ -7339,11 +8264,27 @@ function dbGroup(profile, key, info) {
   if (info?.error) {
     return group('Databases', 0, key, [el('div', { class: 'sb-empty', text: info.error })], null, profile);
   }
-  const dbs = info?.dbs || [];
+  // A database filed into a folder is drawn there instead — nested under
+  // that folder in the cluster's main tree, alongside its SSH hosts,
+  // the same way a loose SSH host disappears from "loose" once filed.
+  // See the groupRows() call site below, which draws the filed half.
+  const groupKey = groupKeyFor(profile);
+  const dbs = taggedDbsFor(profile).filter((d) => !isFiled(d, groupKey));
   const rows = dbs.map((d) => dbRow(d, profile));
+  const extra = el('span', { class: 'apps-head-extra' },
+    dbs.length ? el('button', {
+      class: 'ghost-btn sm', text: 'Tunnels…',
+      title: 'Every open database tunnel, in one searchable pane',
+      onClick: async (e) => { e.stopPropagation(); const m = await import('./dbtunnelspane.js'); await m.openDbTunnelsPane(); },
+    }) : null,
+    el('button', {
+      class: 'ghost-btn sm', text: 'Profiles…',
+      title: 'Saved database profiles — several databases, activated in one click',
+      onClick: (e) => { e.stopPropagation(); openDbProfilesDialog(); },
+    }));
   return group('Databases', dbs.length, key,
     rows.length ? rows : [el('div', { class: 'sb-empty', text: info ? 'No databases visible.' : 'Loading databases…' })],
-    null, profile);
+    extra, profile);
 }
 
 /**
@@ -8200,7 +9141,7 @@ export function updateStatusBar() {
     if (conn.user && conn.hostname) text = `${conn.user}@${conn.hostname} · ${conn.state}`;
   }
   const checked = state.checkedHosts.size;
-  if (checked) text += (text ? '  ·  ' : '') + `${checked} selected for multi-exec`;
+  if (checked) text += (text ? '  ·  ' : '') + `${checked} selected`;
   $('#status-conn').textContent = text;
   $('#status-broadcast').classList.toggle('hidden', !state.broadcast);
 }

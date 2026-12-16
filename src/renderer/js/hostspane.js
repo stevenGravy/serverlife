@@ -8,6 +8,7 @@ import {
   folderIcon, folderColor, fileHostsInto, openFolderDialog, unfileHost, groupKeyFor,
 } from './folders.js';
 import { missingIn, missingLine, goneFor, isWatched, showWatchMark } from './watch.js';
+import { heldBackFor } from './narrowed.js';
 import { clusterIcon } from './clustermarks.js';
 import { isStale, staleLabel, ageLabel, heartbeatAge, heartbeatLine, heartbeatAt } from './heartbeat.js';
 import { profileMeta } from './profiles.js';
@@ -138,17 +139,36 @@ function kubeHostsFor(groupKey) {
 }
 
 /**
+ * Live but currently out of reach — kept from this cluster's last full read,
+ * while an assumed access request narrows the login to other resources (see
+ * narrowed.js). Without this, a watched host simply vanished from this pane
+ * the moment a request was assumed: `sidebar.hostsInGroup()` only ever
+ * returns what the narrowed `tsh ls` still shows, so there was no row left
+ * to look at, let alone double-click or right-click — and if one somehow
+ * still carried `missing`/`requestable` from an older read, acting on it
+ * fell through to a real `tsh ssh` attempt and a raw access-denied error,
+ * which is exactly what the sidebar's own `held` rows exist to prevent.
+ */
+function heldBackHosts(groupKey) {
+  const p = clusterProfile(groupKey);
+  if (!p) return [];
+  const reachable = lastSidebar ? lastSidebar.hostsInGroup(groupKey) : [];
+  return heldBackFor(p, reachable);
+}
+
+/**
  * Whatever the pane is currently showing, without going back to the source.
  *
  * For a leaf that is the cache the render filled; for anything else it is
- * the sidebar's own list. Used by the handlers that run after a render —
- * a drop, a dialog — which need the same hosts the user is looking at.
+ * the sidebar's own list, plus anything held back by a narrowing request.
+ * Used by the handlers that run after a render — a drop, a dialog — which
+ * need the same hosts the user is looking at.
  */
 function shownHosts(view) {
   const leaf = leafOf(view.groupKey);
   const held = leaf
     ? leafNodes.get(view.groupKey)?.nodes || []
-    : (lastSidebar ? lastSidebar.hostsInGroup(view.groupKey) : []);
+    : [...(lastSidebar ? lastSidebar.hostsInGroup(view.groupKey) : []), ...heldBackHosts(view.groupKey)];
   // Everything the render draws, not only what you hold: a requestable row
   // or a missing one that is dragged has to be found again on the drop, or
   // the drop quietly files nothing.
@@ -277,7 +297,8 @@ function hostsFor(view, groups, sidebar, onReady) {
   };
   const leaf = leafOf(view.groupKey);
   if (!leaf) {
-    return { hosts: [...withAskable(sidebar.hostsInGroup(view.groupKey)), ...kubeHostsFor(view.groupKey)], loading: false, error: null };
+    const reachable = [...sidebar.hostsInGroup(view.groupKey), ...heldBackHosts(view.groupKey)];
+    return { hosts: [...withAskable(reachable), ...kubeHostsFor(view.groupKey)], loading: false, error: null };
   }
 
   const cached = leafNodes.get(view.groupKey);
@@ -387,12 +408,13 @@ function anyPaneShowsDb() {
 }
 function nameOf(h) { return h.name || h.alias || ''; }
 
-/** Lower sorts first: connected, then the normal ones, then stale, gone, requestable. */
+/** Lower sorts first: connected, then the normal ones, then stale, held back, gone, requestable. */
 function statusRankOf(h) {
   if ([...state.connections.values()].some((c) => c.hostId === h.id && c.state === 'connected')) return 0;
-  if (h.missing) return 3;
+  if (h.missing) return 4;
+  if (h.heldBack) return 3.5;
   if (isStale(h)) return 2;
-  if (h.requestable) return 4;
+  if (h.requestable) return 5;
   return 1;
 }
 
@@ -509,6 +531,9 @@ function bodyContent(pane, view, sidebar, hosts, here, isProfiles, q) {
 
   const kinds = paneKinds();
   const p = clusterProfile(view.groupKey);
+  // Why some of this cluster's rows are dimmed and tagged held, with the way
+  // back — the same banner the sidebar tree shows above its own list.
+  const narrowed = p && kinds.ssh ? sidebar.narrowedNote?.(p, sidebar.hostsInGroup(view.groupKey).length) : null;
   const resources = p ? [
     kinds.apps ? appsSection(pane, view, sidebar, p, q) : null,
     kinds.db ? dbSection(pane, view, sidebar, p, q) : null,
@@ -519,8 +544,8 @@ function bodyContent(pane, view, sidebar, hosts, here, isProfiles, q) {
   const hostPart = kinds.ssh || kinds.kube || !resources.length ? content(pane, view, hosts, false) : [];
   // An empty-hosts message reads as "this cluster has nothing" — not true
   // when its apps or databases are right below it.
-  if (resources.length && !hosts.length && !view.filter) return resources;
-  return [...hostPart, ...resources];
+  if (resources.length && !hosts.length && !view.filter) return [...(narrowed ? [narrowed] : []), ...resources];
+  return [...(narrowed ? [narrowed] : []), ...hostPart, ...resources];
 }
 
 /** A collapsible section heading in the same style as a folder's. */
@@ -571,7 +596,10 @@ function appsSection(pane, view, sidebar, profile, q) {
 function dbSection(pane, view, sidebar, profile, q) {
   const info = sidebar.dbFor?.(profile);
   if (!info) sidebar.refreshDbFor?.(profile);
-  const dbs = (info?.dbs || []).filter((d) => !q || q.match(d))
+  // Tagged (kind/groupKey/cluster/id) the same way dbGroup() in the
+  // sidebar tags them — this pane's rows need to be foldered/draggable
+  // identically, not a second, untagged copy of the same databases.
+  const dbs = (sidebar.taggedDbsFor?.(profile) || []).filter((d) => !q || q.match(d))
     .sort((a, b) => a.name.localeCompare(b.name));
   const total = info?.dbs?.length || 0;
   const id = 'res:db';
@@ -1000,6 +1028,10 @@ async function openHostRow(host) {
     if (host.availableCluster) await kubepanel.connectAvailableCluster(host.profile, host.availableCluster);
     return;
   }
+  if (host.heldBack) {
+    toast(`${host.name} is out of reach while the request is assumed — drop it to use this node`, 'error');
+    return;
+  }
   if (host.requestable) {
     const { requestAccessFor } = await import('./sidebar.js');
     await requestAccessFor(host);
@@ -1125,7 +1157,7 @@ function card(pane, view, host, folder) {
 
   const node = el('div', {
     class: 'hp-card' + (view.picked.has(k) ? ' picked' : '') + (conn ? ' live' : '')
-      + (isStale(host) ? ' quiet' : '') + (host.missing ? ' missing' : ''),
+      + (isStale(host) ? ' quiet' : '') + (host.missing ? ' missing' : '') + (host.heldBack ? ' held' : ''),
     dataset: { key: k, host: host.id },
     title: [host.name || host.alias, host.addr || (host.tunnel ? 'tunnel' : ''), heartbeatLine(host)]
       .filter(Boolean).join('\n'),
@@ -1147,7 +1179,14 @@ function card(pane, view, host, folder) {
               + `This one is dialled by its id, ${host.uuid}.`,
           })
         : null,
-      host.requestable
+      host.heldBack
+        ? el('span', {
+            class: 'tag held',
+            title: lastSidebar?.heldLine ? lastSidebar.heldLine(host)
+              : `${host.name} is out of reach while an access request is assumed. Drop the request to use it again.`,
+            text: 'held',
+          })
+        : host.requestable
         ? el('span', {
             class: 'tag req',
             title: `Not yours to open yet \u2014 ${host.cluster || 'this cluster'} will let you ask for it.\n`
@@ -1277,7 +1316,7 @@ function tableRow(pane, view, host, folder, cols = [], gridTemplate = null) {
     // hp-card as well as hp-tr: shift/⌘-click range selection (`pick`) and
     // the picked/live/stale/missing look are all keyed off `.hp-card`.
     class: 'hp-card hp-tr' + (view.picked.has(k) ? ' picked' : '') + (conn ? ' live' : '')
-      + (isStale(host) ? ' quiet' : '') + (host.missing ? ' missing' : ''),
+      + (isStale(host) ? ' quiet' : '') + (host.missing ? ' missing' : '') + (host.heldBack ? ' held' : ''),
     dataset: { key: k, host: host.id },
     style: gridTemplate ? `grid-template-columns:${gridTemplate}` : null,
     title: [host.name || host.alias, host.addr || (host.tunnel ? 'tunnel' : ''), heartbeatLine(host)]
@@ -1288,14 +1327,16 @@ function tableRow(pane, view, host, folder, cols = [], gridTemplate = null) {
       el('span', { class: 'hp-name', text: host.name || host.alias }),
       serverIcon(host.type === 'teleport' ? 'Teleport SSH server' : 'SSH server')),
     el('div', { class: 'hp-td status' },
-      host.requestable
+      host.heldBack
+        ? el('span', { class: 'tag held', title: lastSidebar?.heldLine ? lastSidebar.heldLine(host) : 'Out of reach while a request is assumed', text: 'held' })
+        : host.requestable
         ? el('span', { class: 'tag req', text: 'req' })
         : host.missing
         ? el('span', { class: 'tag gone', title: missingLine(host), text: '⊘ gone ' + goneFor(host.missingSince) })
         : null),
     // Its own column, so the table can be sorted by it.
     el('div', { class: 'hp-td beat' },
-      host.missing || host.requestable ? null
+      host.missing || host.requestable || host.heldBack ? null
         : isStale(host)
         ? el('span', { class: 'tag stale', title: heartbeatLine(host), text: '⚠ ' + staleLabel(host) })
         : (heartbeatAge(host) !== null ? el('span', { class: 'tag hb', title: heartbeatLine(host), text: '♥ ' + ageLabel(host) }) : null)),

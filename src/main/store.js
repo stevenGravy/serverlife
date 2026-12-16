@@ -169,6 +169,32 @@ const DEFAULTS = {
      */
     hostUsers: {},
     /**
+     * Several named logins per database — a db user/name pair, optionally
+     * pinned to a proxy/home — keyed the same way `dbUserChoices` already
+     * is (sidebar.js's `dbUserKey`): `${proxy}\0${dbName}`. `dbUserChoices`
+     * stays the last-typed fallback when a database has none of these yet.
+     */
+    dbSavedLogins: {},
+    /** Which of a database's `dbSavedLogins` entries (by id) to use without asking — same relationship to it that `hostUsers` has to `hostLogins`. */
+    dbPreferredLogin: {},
+    /**
+     * A named bundle of several databases, each with its own login
+     * (user/name, optional proxy/home) — saved from a multi-select, and
+     * "activated" in one action to open a tunnel, or log in, to every
+     * database in it at once, rather than one row at a time.
+     * `[{ id, name, entries: [{ dbId, dbName: database.name, protocol, cluster, proxy, home, dbUser, dbNameParam }] }]`
+     */
+    dbProfiles: [],
+    /**
+     * A tunnel's local port, remembered per (proxy, database, db user) so
+     * a GUI client already pointed at it keeps working across restarts.
+     * Only a preference, never load-bearing: dbproxy.js's ensure() falls
+     * back to a random free port itself if this one turns out taken —
+     * another cluster's tunnel, or a stale process — so two remembered
+     * ports colliding self-corrects rather than failing outright.
+     */
+    dbTunnelPorts: {},
+    /**
      * Agent forwarding (`ssh -A`, `tsh ssh -A`), decided at three levels: this
      * global preference, an override per cluster, and an override per host.
      * The most specific one that has an opinion wins.
@@ -1753,6 +1779,8 @@ function hostPrefKey(host) {
   // Kept in step with folders.js's hostKey(): the Teleport cluster's name when there is one.
   if (host.kind === 'kube' && host.teleportCluster && host.name) return `kube:${host.teleportCluster}:${host.name}`;
   if (host.kind === 'kube' && host.groupKey && host.name) return `kube:${host.groupKey}:${host.name}`;
+  // Kept in step with folders.js's hostKey(): a database by name, scoped to its cluster group.
+  if (host.kind === 'db' && host.groupKey && host.name) return `db:${host.groupKey}:${host.name}`;
   if (host.type === 'teleport' && host.name) return `tsh:${host.cluster || ''}:${host.name}`;
   return host.id || (host.alias ? 'ssh:' + host.alias : '');
 }

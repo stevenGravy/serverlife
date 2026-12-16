@@ -172,6 +172,7 @@ contextBridge.exposeInMainWorld('api', {
     list: (opts) => call('db:list', opts),
     binStatus: () => call('db:binStatus'),
     ensure: (ref, opts) => call('db:ensure', ref, opts),
+    login: (ref, opts) => call('db:login', ref, opts),
     stop: (ref, opts) => call('db:stop', ref, opts),
     stopAll: () => call('db:stopAll'),
     proxyStatus: () => call('db:proxyStatus'),

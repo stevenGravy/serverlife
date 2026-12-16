@@ -611,6 +611,7 @@ export const PIN_SCOPES = [
   { value: 'beams', label: 'Beam sessions only' },
   { value: 'local', label: 'The local shell only' },
   { value: 'kube', label: 'Kubernetes exec sessions only' },
+  { value: 'db', label: 'Database sessions only' },
 ];
 
 /**
@@ -635,6 +636,11 @@ export const RUN_SCOPES = [
   // runs inside a container, not on this machine — kubectl/env/cgroup
   // checks belong here and nowhere else.
   { value: 'kube', label: 'Kubernetes exec sessions only' },
+  // Same reasoning again: a database session (psql/mysql/etc., opened by
+  // Login — sidebar.js's openDbPane) is 'local'-kind underneath too, but
+  // \dt/SHOW TABLES/etc. belong only where there is a database on the
+  // other end, not in a plain shell.
+  { value: 'db', label: 'Database sessions only' },
 ];
 
 export function scopeLabel(where) {
@@ -653,7 +659,7 @@ export function runScopeLabel(where) {
  * declare their own, since those are shipped data rather than someone's.
  */
 export function runScopeOf(m) {
-  return ['all', 'hosts', 'beams', 'local', 'kube'].includes(m?.where) ? m.where : 'all';
+  return ['all', 'hosts', 'beams', 'local', 'kube', 'db'].includes(m?.where) ? m.where : 'all';
 }
 
 /**
@@ -664,19 +670,26 @@ export function runScopeOf(m) {
 export function macroRunsOn(m, kind = 'remote') {
   const where = runScopeOf(m);
   if (where === 'all') return true;
+  // A database session also takes plain 'local' macros — it was 'local'-
+  // kind and nothing else before 'db' existed, and a macro saved back then
+  // should not quietly disappear from it now.
+  if (kind === 'db') return where === 'db' || where === 'local';
   if (kind === 'local') return where === 'local';
   if (kind === 'kube') return where === 'kube';
   if (where === 'beams') return kind === 'beam';
   return where === 'hosts';
 }
 
-/** The kind of pane, as macros see it: 'local', 'beam', 'kube' or 'remote'. */
+/** The kind of pane, as macros see it: 'local', 'beam', 'kube', 'db' or 'remote'. */
 export function macroKindOf(pane) {
   if (!pane) return 'remote';
   // A kube exec pane is 'local'-kind underneath (kubepanel.js runs kubectl
   // the same way a local shell runs a program, with no Connection behind
   // it — see openPodExec) but its own macro set, not a local shell's.
   if (pane.kubeExec) return 'kube';
+  // Same reasoning for a database session (sidebar.js's openDbPane sets
+  // this on an otherwise plain 'local' pane running psql/mysql/etc.).
+  if (pane.dbConnect) return 'db';
   if (pane.kind === 'local') return 'local';
   const conn = pane.connId ? state.getConnection(pane.connId) : null;
   return conn?.type === 'beam' ? 'beam' : 'remote';
@@ -698,7 +711,8 @@ export function pinnedMacros({ kind = 'remote' } = {}) {
   const byId = new Map((state.macros || []).map((m) => [m.id, m]));
   const wanted = kind === 'local' ? ['all', 'local']
     : kind === 'kube' ? ['all', 'kube']
-      : kind === 'beam' ? ['all', 'hosts', 'beams'] : ['all', 'hosts'];
+      : kind === 'db' ? ['all', 'local', 'db']
+        : kind === 'beam' ? ['all', 'hosts', 'beams'] : ['all', 'hosts'];
   return (state.macroPins || [])
     .filter((p) => wanted.includes(p.where || 'hosts'))
     .map((p) => {
@@ -1350,7 +1364,7 @@ export function openMacroMenu(anchor, { onPick, kind } = {}) {
   const macros = paneKind ? macrosFor(paneKind, all) : all;
   if (!macros.length) {
     return toast(all.length
-      ? `None of your macros are set to run in ${paneKind === 'local' ? 'the local shell' : 'host sessions'} — `
+      ? `None of your macros are set to run in ${paneKind === 'local' ? 'the local shell' : paneKind === 'db' ? 'database sessions' : 'host sessions'} — `
         + 'change that under Saved → Macros'
       : 'No macros yet — add one under Saved → Macros', 'error');
   }
@@ -1462,7 +1476,7 @@ export function openMacroMenu(anchor, { onPick, kind } = {}) {
       onClick: async () => {
         // Where it was written is the best guess at where it belongs, and the
         // editor shows the control so a wrong guess is one click to fix.
-        const saved = await editMacro({ category: 'Custom', where: paneKind === 'local' ? 'local' : 'hosts' });
+        const saved = await editMacro({ category: 'Custom', where: paneKind === 'local' ? 'local' : paneKind === 'db' ? 'db' : 'hosts' });
         if (saved) status(`Saved ${saved.name || 'macro'} \u2014 it is in this menu now`);
       },
     });

@@ -1706,12 +1706,20 @@ function registerIpc() {
   handle('db:list', async (opts) => dbproxy.listDatabases(opts || {}));
   handle('db:binStatus', async () => dbbin.ecosystemStatus());
   handle('db:ensure', async (ref, opts) => dbproxy.ensure(ref?.name, { ...opts, proxy: ref?.proxy }));
+  handle('db:login', async (ref, opts) => dbproxy.login(ref?.name, { ...opts, proxy: ref?.proxy }));
   handle('db:stop', async (ref, opts) => ({ ok: dbproxy.stop(ref?.name, { ...opts, proxy: ref?.proxy }) }));
   handle('db:stopAll', async () => { dbproxy.stopAll(); return { ok: true }; });
   handle('db:proxyStatus', async () => dbproxy.status());
   handle('db:test', async (ref, opts) => {
-    const { port } = await dbproxy.ensure(ref?.name, { ...opts, proxy: ref?.proxy });
-    return dbengines.forProtocol(ref?.protocol).testConnection({ host: '127.0.0.1', port }, opts || {});
+    const { port, fresh } = await dbproxy.ensure(ref?.name, { ...opts, proxy: ref?.proxy });
+    try {
+      return await dbengines.forProtocol(ref?.protocol).testConnection({ host: '127.0.0.1', port }, opts || {});
+    } finally {
+      // Only the tunnel this very test opened — one Connect/Login already
+      // had running stays running; Test on its own is a check, not a
+      // connection to leave behind.
+      if (fresh) dbproxy.stop(ref?.name, { ...opts, proxy: ref?.proxy });
+    }
   });
   handle('db:schema', async (ref, opts) => {
     const { port } = await dbproxy.ensure(ref?.name, { ...opts, proxy: ref?.proxy });

@@ -2013,6 +2013,15 @@ known to be **requestable** ages the same way: it keeps its **req** tag, since
 that is the last thing known, and gains **? unchecked** with how long ago a
 check last found it requestable.
 
+**Held back is not gone either.** Assuming an access request narrows a
+certificate to just the resources it granted — a cluster-wide banner
+already says so above the sidebar's own list — and a host outside that
+narrowed set now shows the same way in the Hosts pane: dimmed, tagged
+**held**, sorted just above gone. Hovering says why; double-clicking
+explains instead of attempting a session Teleport would refuse. Its own
+menu offers *Drop the request* to get the whole cluster back, and *watch*/
+*stop watching* the same as any other row.
+
 **A verdict lasts only as long as it can be re-tested.** A host marked gone
 whose cluster you then log out of stops being reported as gone: nothing can
 check it any more, so *gone* is a claim with nothing behind it, and a row
@@ -2954,6 +2963,47 @@ Kubernetes clusters and apps already are.
   whenever, without ServerLife running. DBeaver's `-con` connection is
   ephemeral, so its saved connection list is never touched. The user field
   suggests the users Teleport allows for that database.
+- **A database can be filed into a folder**, the same as a cluster's SSH
+  hosts, and dragged there directly; a filed database renders nested under
+  it, and the Databases heading lists only what is still loose.
+- **A mark per engine** (🐘, 🐬, …) in place of the 2-letter protocol
+  abbreviation, in the sidebar and the DB Tunnels pane.
+- **Saved logins.** Beyond the one user/database typed and remembered per
+  row, a database can carry several named logins (*+* beside the fields),
+  each optionally pinned to a proxy or home, with one starred to use
+  without asking on reconnect. A login picker appears on the row once there
+  is more than one; each saved login is also its own clickable row nested
+  under the database.
+- **Create certs (`tsh db login`)**, single or bulk, is a third activation
+  mode beside opening a tunnel and logging in — for a GUI client already
+  pointed at tsh's own cert store, without ServerLife opening anything of
+  its own. A database with a cert login but no tunnel open carries a 🔑
+  **cert** tag; its file paths, each with a copy button, show in the row's
+  detail and the DB Tunnels pane.
+- **A remembered tunnel port.** *Change tunnel port…*, on a database's
+  context menu or on an open tunnel's own address popup, sets or clears a
+  local port by hand; a database with no remembered port gets a stable
+  random one anyway, so a GUI client's saved connection keeps working
+  across restarts.
+- **Multi-select and saved profiles.** Tick several databases (the same
+  checkbox every SSH host row already has) for a bulk *Open tunnels for N*,
+  *Log in to N* or *Create certs for N*, or **Save as profile…** to name
+  the bundle. *Profiles…*, beside *Tunnels…* on the Databases heading, lists
+  saved profiles with *Open tunnels*/*Log in to all*, rename and delete; a
+  profile's **auto-activate** setting (off, tunnel, login or certs) fires it
+  the moment one of its clusters comes back online, with no click needed.
+- **A DB Tunnels pane** (*Tunnels…*, beside *Profiles…*) replaces the old
+  one-dialog-per-database popup — Connect, Login and activating a profile
+  now open this single pane instead. It lists every open tunnel by default;
+  with *Only tunnels* off it lists every database you can reach, including
+  one with only a cert login, whose row is a real connection editor
+  (editable user/name, Test, Save as login, Connect, Login) rather than a
+  read-only summary. Searchable across database, user and cluster; *Stop
+  all* closes every open tunnel at once (with a confirm); a row's click
+  opens the same detail dialog a sidebar row's would.
+- **Help: connecting to databases…**, on the Databases heading, is a short
+  reference for Test, Connect, Login, Create certs, saved logins, saved
+  profiles, the port override and the DB Tunnels pane in one place.
 
 ## Macros
 
@@ -3015,12 +3065,16 @@ restore them later.
   something and carries variations, so opening on hover threw a second panel
   under the pointer at each step down the list.
 - **Where a macro can run** is part of the macro: **hosts and the local
-  shell**, **hosts only**, or **the local shell only**. `sudo journalctl -fu
-  teleport` is not something you run on a Mac and `brew upgrade` is not
-  something you run on the server, so the ▶ menu offers only what fits the pane
-  it was opened from, multi-exec leaves out anything local-only, and a pinned
-  button never appears where its macro would not run. Set it in the macro
-  editor, under the command.
+  shell**, **hosts only**, **the local shell only**, or **databases only**.
+  `sudo journalctl -fu teleport` is not something you run on a Mac and
+  `brew upgrade` is not something you run on the server, so the ▶ menu
+  offers only what fits the pane it was opened from, multi-exec leaves out
+  anything local-only, and a pinned button never appears where its macro
+  would not run. Set it in the macro editor, under the command. A database
+  session (opened by a database's *Login*) is `local`-kind underneath, the
+  same as a Kubernetes exec pane, so it still takes plain `local` macros
+  too — `db`-scoped ones (`\dt`, `SHOW TABLES`) are just the ones that only
+  belong there.
 
   The built-ins are host commands — systemd, `journalctl`, `ss -tulpn` — so
   they say so; the three written to fall back to the BSD tools (disk usage,

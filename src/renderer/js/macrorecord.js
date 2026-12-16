@@ -246,7 +246,7 @@ export async function stopRecording(pane = state.activePane) {
   const kept = steps.filter((s) => s.keep && s.cmd.trim()).map((s) => s.cmd);
   if (!kept.length) return status('No steps kept — nothing saved');
   const { editMacro, macroKindOf } = await import('./macros.js');
-  const where = { local: 'local', beam: 'beams' }[macroKindOf(pane)] || 'hosts';
+  const where = { local: 'local', beam: 'beams', db: 'db' }[macroKindOf(pane)] || 'hosts';
   const saved = await editMacro({
     name: '', category: 'Recorded', where,
     description: `Recorded on ${pane.kind === 'local' ? 'the local shell' : (state.getConnection(pane.connId)?.label || pane.title || 'a session')}, ${new Date(r.since).toLocaleDateString()}`,

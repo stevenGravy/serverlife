@@ -22,8 +22,8 @@ const teleport = require('./teleport');
 /** key -> { child, port, command, startedAt, resourceName, dbUser, dbNameParam, proxy } */
 const running = new Map();
 
-function keyFor(resourceName, dbUser, dbNameParam, proxy) {
-  return `${proxy || ''}\u0001${resourceName}\u0001${dbUser || ''}\u0001${dbNameParam || ''}`;
+function keyFor(resourceName, dbUser, dbNameParam, proxy, home) {
+  return `${proxy || ''}\u0001${resourceName}\u0001${dbUser || ''}\u0001${dbNameParam || ''}\u0001${home || ''}`;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -52,41 +52,45 @@ function parseTunnelOutput(text) {
  * printed the port it bound, with the client command it suggested when that
  * follows quickly (it is printed in the same burst, but not promised to be).
  */
-function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } = {}) {
-  if (!resourceName) throw new Error('No database to connect to.');
-  if (!dbUser) throw new Error('No database user to connect as.');
-  const key = keyFor(resourceName, dbUser, dbNameParam, proxy);
-  const existing = running.get(key);
-  if (existing && !existing.child.killed) return Promise.resolve({ port: existing.port, command: existing.command || '' });
-
+/**
+ * One spawn of `tsh proxy db --tunnel` on a specific port (0 for "tsh
+ * picks"). Factored out of `ensure()` so a remembered port that turns out
+ * to be taken (another process, a stale tunnel from a crashed run) can
+ * retry once on a random one instead of failing outright.
+ */
+function spawnTunnel(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster, home, port } = {}) {
   const args = [];
   if (proxy) args.push('--proxy=' + proxy);
-  args.push('proxy', 'db', '--tunnel', '--port=0', '--db-user=' + dbUser);
+  args.push('proxy', 'db', '--tunnel', '--port=' + (port || 0), '--db-user=' + dbUser);
   if (dbNameParam) args.push('--db-name=' + dbNameParam);
   if (dbRoles) args.push('--db-roles=' + dbRoles);
   if (cluster) args.push('--cluster=' + cluster);
   args.push(resourceName);
 
   return new Promise((resolve, reject) => {
+    // `home` is a saved login's own pin (Phase 2: several tsh homes can be
+    // logged into the same proxy under different identities) — falls back
+    // to homeForProxy()'s single-home-per-proxy guess exactly as before
+    // when a login carries none.
     const child = spawn(teleport.findTsh(), args, {
-      env: teleport.tshEnv(teleport.homeForProxy(proxy), proxy),
+      env: teleport.tshEnv(home || teleport.homeForProxy(proxy), proxy),
     });
     require('./helpers').track(child, 'tsh proxy db');
 
     let out = '';
     let settled = false;
     let graceTimer = null;
-    const done = (err, port, command = '') => {
+    const done = (err, boundPort, command = '', retryable = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(graceTimer);
       if (err) {
         try { child.kill(); } catch { /* the process may already have exited */ }
+        err.retryable = retryable;
         reject(err);
       } else {
-        running.set(key, { child, port, command, startedAt: Date.now(), resourceName, dbUser, dbNameParam, proxy });
-        resolve({ port, command });
+        resolve({ child, port: boundPort, command });
       }
     };
 
@@ -96,11 +100,11 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
 
     const scan = (chunk) => {
       out += chunk;
-      const { port, command } = parseTunnelOutput(out);
-      if (!port) return;
-      if (command) return done(null, port, command);
+      const { port: boundPort, command } = parseTunnelOutput(out);
+      if (!boundPort) return;
+      if (command) return done(null, boundPort, command);
       // Listening already; give the suggested command a moment to follow.
-      if (!graceTimer) graceTimer = setTimeout(() => done(null, port, parseTunnelOutput(out).command), 1500);
+      if (!graceTimer) graceTimer = setTimeout(() => done(null, boundPort, parseTunnelOutput(out).command), 1500);
     };
 
     child.stdout.setEncoding('utf8');
@@ -110,9 +114,6 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
 
     child.on('error', (e) => done(new Error(`Could not run tsh: ${e.message}`)));
     child.on('exit', (code) => {
-      // Only this child's own entry — a replacement started under the same
-      // key after this one was stopped must not be dropped by its exit.
-      if (running.get(key)?.child === child) running.delete(key);
       if (settled) return;
       const text = stripAnsi(out).trim();
       // The usual causes, named instead of left as a bare exit code.
@@ -120,6 +121,11 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
         done(new Error(`Not logged in. Run: tsh login${proxy ? ' --proxy=' + proxy : ''}`));
       } else if (/please provide the database name/i.test(text)) {
         done(new Error(text.split('\n').filter(Boolean).pop()));
+      } else if (port && /address already in use|bind:/i.test(text)) {
+        // The remembered port specifically, not a port tsh picked itself —
+        // only then is a retry on a random one the right call rather than
+        // masking a real failure.
+        done(new Error(text.split('\n').filter(Boolean).pop() || `tsh proxy db exited with code ${code}`), null, '', true);
       } else {
         done(new Error(text.split('\n').filter(Boolean).pop() || `tsh proxy db exited with code ${code}`));
       }
@@ -127,8 +133,40 @@ function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster } =
   });
 }
 
-function stop(resourceName, { dbUser, dbNameParam, proxy } = {}) {
-  const key = keyFor(resourceName, dbUser, dbNameParam, proxy);
+async function ensure(resourceName, { proxy, dbUser, dbNameParam, dbRoles, cluster, home, preferredPort, protocol } = {}) {
+  if (!resourceName) throw new Error('No database to connect to.');
+  if (!dbUser) throw new Error('No database user to connect as.');
+  const key = keyFor(resourceName, dbUser, dbNameParam, proxy, home);
+  const existing = running.get(key);
+  // `fresh: false` — a test() call on an already-open tunnel must not close
+  // a connection Connect/Login opened on purpose just because Test also
+  // ran against it.
+  if (existing && !existing.child.killed) return { port: existing.port, command: existing.command || '', fresh: false };
+
+  const opts = { proxy, dbUser, dbNameParam, dbRoles, cluster, home };
+  let result;
+  try {
+    result = await spawnTunnel(resourceName, { ...opts, port: preferredPort });
+  } catch (e) {
+    if (!e.retryable) throw e;
+    result = await spawnTunnel(resourceName, opts);
+  }
+  const { child, port, command } = result;
+  // `cluster`/`protocol` are carried only for status() — a "DB Tunnels"
+  // pane listing every open tunnel has to reconstruct enough of a database
+  // object to open the same detail dialog a row's own "tunnel live" tag
+  // does, and neither is part of the key a second ensure() call matches on.
+  running.set(key, { child, port, command, startedAt: Date.now(), resourceName, dbUser, dbNameParam, proxy, home, cluster, protocol });
+  child.on('exit', () => {
+    // Only this child's own entry — a replacement started under the same
+    // key after this one was stopped must not be dropped by its exit.
+    if (running.get(key)?.child === child) running.delete(key);
+  });
+  return { port, command, fresh: true };
+}
+
+function stop(resourceName, { dbUser, dbNameParam, proxy, home } = {}) {
+  const key = keyFor(resourceName, dbUser, dbNameParam, proxy, home);
   const r = running.get(key);
   if (!r) return false;
   try { r.child.kill(); } catch { /* the process may already have exited */ }
@@ -145,7 +183,8 @@ function stopAll() {
 
 function status() {
   return [...running.values()].map((r) => ({
-    resourceName: r.resourceName, dbUser: r.dbUser, dbNameParam: r.dbNameParam, proxy: r.proxy,
+    resourceName: r.resourceName, dbUser: r.dbUser, dbNameParam: r.dbNameParam, proxy: r.proxy, home: r.home || null,
+    cluster: r.cluster || null, protocol: r.protocol || '',
     port: r.port, command: r.command || '', startedAt: r.startedAt,
   }));
 }
@@ -188,7 +227,9 @@ async function activeRoutes(proxy, names) {
   const wanted = (profile?.databases || []).filter((n) => names.includes(n)).slice(0, 10);
   const routes = await Promise.all(wanted.map(async (name) => {
     const c = await tshJson(proxy, ['db', 'config', '--format=json', name]);
-    return [name, c ? { user: c.user || '', database: c.database || '' } : null];
+    return [name, c ? {
+      user: c.user || '', database: c.database || '', ca: c.ca || '', cert: c.cert || '', key: c.key || '',
+    } : null];
   }));
   return new Map(routes.filter(([, v]) => v && (v.user || v.database)));
 }
@@ -217,4 +258,26 @@ async function listDatabases({ proxy } = {}) {
   return dbs;
 }
 
-module.exports = { ensure, stop, stopAll, status, listDatabases, parseTunnelOutput };
+/**
+ * `tsh db login` — writes and caches local TLS certs for this database in
+ * tsh's own profile, rather than opening anything that stays running. This
+ * is the step behind a GUI client already pointed at tsh's cert store, or
+ * the "route" `defaultsFor()` reads back from an earlier login — distinct
+ * from `ensure()`'s tunnel (which stays open) and from a real client
+ * session (which this never opens).
+ */
+async function login(resourceName, { proxy, dbUser, dbNameParam, cluster, home } = {}) {
+  if (!resourceName) throw new Error('No database to log in to.');
+  if (!dbUser) throw new Error('No database user to log in as.');
+  const args = [];
+  if (proxy) args.push('--proxy=' + proxy);
+  args.push('db', 'login', '--db-user=' + dbUser);
+  if (dbNameParam) args.push('--db-name=' + dbNameParam);
+  if (cluster) args.push('--cluster=' + cluster);
+  args.push(resourceName);
+  const r = await teleport.run(args, { timeout: 20000, home });
+  if (!r.ok) throw new Error(stripAnsi(r.stderr || r.stdout || 'tsh db login failed').trim().split('\n').filter(Boolean).pop());
+  return { ok: true, output: stripAnsi(r.stdout || '').trim() };
+}
+
+module.exports = { ensure, stop, stopAll, status, listDatabases, login, parseTunnelOutput };

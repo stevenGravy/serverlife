@@ -655,6 +655,30 @@ input, textarea, select { font-family: inherit; font-size: inherit; color: inher
 .apps-row .sb-line { display: flex; align-items: center; gap: 7px; }
 /* Database rows had no line layout of their own: the protocol glyph ran into the name ("POagentic-demo-db"). */
 .db-item-row .sb-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+/*
+ * A saved login, nested one step under its database — the same depth
+ * formula `.sb-item.in-folder` already uses (`.sb-item` itself has a fixed
+ * padding-left, no `--depth` of its own), just under a plainer name: a
+ * saved login is filed under its database, never under a folder.
+ */
+.sb-item.db-login-row { padding-left: calc(26px + var(--depth, 0) * 16px); font-size: 11.5px; }
+
+/* The DB Tunnels pane: a real grid of columns, searchable across all of them. */
+.db-tunnels-toolbar { border-bottom: 1px solid var(--border); }
+.db-tunnels-body { flex: 1 1 auto; overflow: auto; }
+.db-tunnels-table { display: flex; flex-direction: column; }
+.db-tunnels-row {
+  display: grid; grid-template-columns: 22px 1.3fr 1fr 1fr 140px 170px;
+  gap: 10px; align-items: center; padding: 6px 10px; font-size: 12.5px;
+  color: var(--text-dim); border-bottom: 1px solid var(--border);
+}
+.db-tunnels-row:hover { background: var(--panel-2); color: var(--text); }
+.db-tunnels-row.db-tunnels-head {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em;
+  color: var(--muted); cursor: default;
+}
+.db-tunnels-row.db-tunnels-head:hover { background: none; color: var(--muted); }
+.sb-item.db-login-row .gico { opacity: 0.75; }
 .sb-tags { display: flex; flex-wrap: wrap; gap: 3px; padding-left: 26px; }
 
 .chip {
@@ -3508,6 +3532,9 @@ input, textarea, select { font-family: inherit; font-size: inherit; color: inher
   background: var(--accent-dim); border-color: var(--accent); color: var(--text);
 }
 .hp-body { flex: 1 1 auto; overflow: auto; padding: 8px 9px 14px; }
+/* The sidebar's own narrowed-request banner, reused here — its left margin
+   was sized for the sidebar's indent, not this pane's flush edge. */
+.hp-body > .sb-narrowed { margin: 0 0 8px; }
 .hp-empty { padding: 30px 12px; text-align: center; color: var(--muted); font-size: 12.5px; }
 
 /* A folder heading spans the width and is the thing you drop onto. */
@@ -3914,6 +3941,12 @@ input.needed, textarea.needed {
 .sb-item.held { opacity: .55; }
 .sb-item .tag.held {
   flex: none; max-width: none; padding: 0 4px; font-size: 9px; border-radius: 3px;
+  color: var(--text-dim); border: 1px dashed var(--border); white-space: nowrap;
+}
+/* Same held state, in the Hosts pane's cards and table rows. */
+.hp-card.held { opacity: .55; }
+.hp-card .tag.held {
+  padding: 0 4px; font-size: 9px; border-radius: 3px;
   color: var(--text-dim); border: 1px dashed var(--border); white-space: nowrap;
 }
 .sb-narrowed {

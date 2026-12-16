@@ -64,6 +64,11 @@ export function hostKey(host) {
   // A direct (non-Teleport) kubeconfig context has no cluster name to be
   // stable about — groupKey (its own profile key) is the best there is.
   if (host.kind === 'kube' && host.groupKey && host.name) return `kube:${host.groupKey}:${host.name}`;
+  // A database has no uuid of its own — tsh db ls names it, scoped to the
+  // cluster group it was fetched under, which is also the group its folder
+  // already lives in (groupKeyFor(profile)), so this is stable across a
+  // re-fetch the same way the kube-context branch above is.
+  if (host.kind === 'db' && host.groupKey && host.name) return `db:${host.groupKey}:${host.name}`;
   if (host.type === 'teleport' && host.name) return `tsh:${host.cluster || ''}:${host.name}`;
   return host.id || (host.alias ? 'ssh:' + host.alias : '');
 }

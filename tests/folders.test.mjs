@@ -46,6 +46,15 @@ test('a host is filed under its uuid, never its hostname', () => {
   assert.equal(F.hostKey(null), '');
 });
 
+test('a database is filed under its name, scoped to its cluster group', () => {
+  // taggedDbsFor() (sidebar.js) always sets kind/groupKey/name this way.
+  assert.equal(F.hostKey({ kind: 'db', groupKey: G, name: 'pg-1' }), `db:${G}:pg-1`);
+  // The same database name under a different cluster group is a different key.
+  assert.equal(F.hostKey({ kind: 'db', groupKey: 'tp:other:443', name: 'pg-1' }), 'db:tp:other:443:pg-1');
+  // Untagged (no groupKey) falls through rather than colliding with a real key.
+  assert.equal(F.hostKey({ kind: 'db', name: 'pg-1' }), '');
+});
+
 /* ---------------- membership ---------------- */
 
 test('a folder holds what was dragged in', async () => {
@@ -57,6 +66,20 @@ test('a folder holds what was dragged in', async () => {
   assert.ok(F.isManualMember(hosts[0], f.id));
   assert.ok(F.isFiled(hosts[0], G));
   assert.ok(!F.isFiled(hosts[1], G));
+});
+
+test('a database files into the same folder as SSH hosts from its cluster', async () => {
+  await reset();
+  const f = await F.createFolder({ name: 'Mixed', group: G });
+  const db = { kind: 'db', groupKey: G, name: 'pg-1', protocol: 'postgres' };
+  await F.fileHost(hosts[0], f.id);
+  await F.fileHost(db, f.id);
+  const mine = F.hostsInFolder(F.folderById(f.id), [...hosts, db]);
+  assert.deepEqual(names(mine).sort(), ['pg-1', 'web-1']);
+  assert.ok(mine.includes(db));
+  assert.ok(F.isFiled(db, G));
+  // Filed in the same group's folder as web-1, not a parallel tree of its own.
+  assert.deepEqual(F.foldersForHost(db, G).map((x) => x.id), [f.id]);
 });
 
 test('a rule fills a folder on its own, and keeps up with the inventory', async () => {

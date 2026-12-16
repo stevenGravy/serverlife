@@ -11,6 +11,59 @@ tagged `v<version>`.
 
 ---
 
+## [0.44.0] — 2026-12-16
+
+Database folders, saved logins and profiles, and a DB Tunnels pane — the
+same organizing tools SSH hosts already have, now on databases too; an
+assumed access request no longer makes the rest of a cluster disappear.
+
+### Added
+
+- **Database folders** — a database can be filed into the same folder as a
+  cluster's SSH hosts and dragged there directly, nested the same way.
+- **Saved database logins** — several named user/database logins per
+  database, one starred to use without asking on reconnect; a picker and
+  star toggle on every row, each saved login also its own row nested under
+  the database.
+- **Saved database profiles** — tick several databases (the same checkbox
+  every SSH host row already has) → **Save as profile…**, then **Open
+  tunnels for N** / **Log in to N** / **Create certs for N**, or delete, all
+  as one action from a *Profiles…* dialog; a profile can be renamed and set
+  to **auto-activate** (tunnel, login or certs) the moment its cluster comes
+  online.
+- **A DB Tunnels pane** — Connect, Login or activating a profile now open
+  one searchable pane listing every open tunnel, instead of a dialog per
+  database. With *Only tunnels* off it lists every reachable database,
+  including a cert-only row with its own editable connection details. Stop
+  all, a help dialog, and a mark per engine replacing the 2-letter protocol
+  abbreviation.
+- **Create certs** (`tsh db login`, single or bulk) as its own activation
+  mode beside tunnel and login, for a GUI client already pointed at tsh's
+  own cert store. A database with only a cert login now carries a 🔑
+  **cert** tag, with its file paths and a copy button.
+- **A remembered local port per database and db user**, with an override on
+  a database's context menu and in the DB Tunnels pane, so a GUI client's
+  saved connection keeps working across restarts.
+- **A `db` macro scope**, for macros that only belong where a database is on
+  the other end, beside the `local` scope a database session still accepts.
+  See [GUIDE.md](GUIDE.md#macros).
+- Hosts held out of reach by an assumed access request — narrowed to other
+  resources, not gone — now show a dimmed **held** row in the Hosts pane
+  instead of disappearing, with why on hover and *Drop the request* on its
+  menu to get the whole cluster back.
+
+See [GUIDE.md](GUIDE.md#database-access) for all of the above.
+
+### Fixed
+
+- **Test left a tunnel running** if none was already open before it ran.
+- **Stop tunnel did nothing** for a tunnel opened under a saved login
+  pinned to its own home.
+- **Postgres and CockroachDB logins and connections with no database name
+  failed** instead of falling back to `postgres`, the way Test already did.
+
+---
+
 ## [0.43.3] — 2026-12-10
 
 Database rows fill in the user and database they can be filled in with,

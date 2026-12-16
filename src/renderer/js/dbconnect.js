@@ -28,13 +28,46 @@ export function soleAllowedUser(allowedUsers) {
  * Teleport allows, and for the name, the database a Test or Connect
  * actually landed in this run (`seen`, from the server).
  */
+/**
+ * Postgres (and CockroachDB, which speaks its wire protocol) refuse a
+ * connection with no database named at all, falling back to one with the
+ * same name as the connecting user — which, unlike MySQL/Mongo, usually
+ * doesn't exist, so a blank name here isn't "unset", it's a connection
+ * that's actually going to fail. `postgres` always exists.
+ */
+function needsADefaultName(protocol) { return protocol === 'postgres' || protocol === 'cockroachdb'; }
+
 export function dbDefaults(d, saved = {}, seen = {}) {
   const route = d?.route || {};
   const only = soleAllowedUser(d?.allowedUsers);
   const pick = (...choices) => choices.find(([v]) => v) || ['', ''];
   const [user, userFrom] = pick([saved.user, 'saved'], [route.user, 'route'], [only, 'only']);
-  const [name, nameFrom] = pick([saved.name, 'saved'], [route.database, 'route'], [seen.database, 'server']);
+  const [name, nameFrom] = pick(
+    [saved.name, 'saved'], [route.database, 'route'], [seen.database, 'server'],
+    [needsADefaultName(d?.protocol) ? 'postgres' : '', 'default'],
+  );
   return { user, name, userFrom, nameFrom };
+}
+
+/**
+ * db user/name/proxy/home, with saved logins layered above `dbDefaults()`'s
+ * own chain: the preferred one (starred deliberately, `dbPreferredLogin`)
+ * wins outright; with none preferred, the most recently saved login; only
+ * with no saved logins at all does `dbDefaults()`'s own saved-field/route/
+ * sole-allowed-user/server chain run, which never names a proxy or home —
+ * a saved login is the only way to pin either.
+ */
+export function resolveDbLogin(d, { savedLogins = [], preferredId = '', saved = {}, seen = {} } = {}) {
+  const preferred = preferredId ? savedLogins.find((l) => l.id === preferredId) : null;
+  const pick = preferred || (savedLogins.length ? savedLogins[savedLogins.length - 1] : null);
+  if (pick) {
+    return {
+      user: pick.dbUser || '', name: pick.dbName || '',
+      userFrom: preferred ? 'preferred' : 'saved-login', nameFrom: preferred ? 'preferred' : 'saved-login',
+      proxy: pick.proxy || '', home: pick.home || '', loginId: pick.id,
+    };
+  }
+  return { ...dbDefaults(d, saved, seen), proxy: '', home: '', loginId: '' };
 }
 
 const HOST = '127.0.0.1';

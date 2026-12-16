@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { soleAllowedUser, dbDefaults, tunnelUrl, tunnelClient } from '../src/renderer/js/dbconnect.js';
+import { soleAllowedUser, dbDefaults, resolveDbLogin, tunnelUrl, tunnelClient } from '../src/renderer/js/dbconnect.js';
 
 const require_ = createRequire(import.meta.url);
 const { parseTunnelOutput } = require_(path.join(__PROJECT_ROOT__, 'src/main/dbproxy.js'));
@@ -60,6 +60,63 @@ test('a wildcard database with nothing saved stays blank', () => {
   assert.deepEqual(dbDefaults({ name: 'example-mysql', allowedUsers: ['*'] }), {
     user: '', name: '', userFrom: '', nameFrom: '',
   });
+});
+
+test('Postgres defaults to the "postgres" database rather than staying blank — a blank name connects as the user, which usually does not exist', () => {
+  const r = dbDefaults({ name: 'self-hosted-pg', protocol: 'postgres', allowedUsers: ['*'] });
+  assert.equal(r.name, 'postgres');
+  assert.equal(r.nameFrom, 'default');
+});
+
+test('CockroachDB gets the same default — it speaks the Postgres wire protocol', () => {
+  assert.equal(dbDefaults({ name: 'crdb', protocol: 'cockroachdb', allowedUsers: ['*'] }).name, 'postgres');
+});
+
+test('MySQL and Mongo have no such trap, so no default is forced on them', () => {
+  assert.equal(dbDefaults({ name: 'example-mysql', protocol: 'mysql', allowedUsers: ['*'] }).name, '');
+  assert.equal(dbDefaults({ name: 'example-mongo', protocol: 'mongodb', allowedUsers: ['*'] }).name, '');
+});
+
+test('a real route or saved name still wins over the Postgres default — it is the last resort, not a guess that outranks an answer', () => {
+  const pg = { ...devDb, protocol: 'postgres' };
+  assert.equal(dbDefaults(pg).name, 'dvdrental');
+  assert.equal(dbDefaults({ ...pg, route: null }, { name: 'reporting' }).name, 'reporting');
+});
+
+/* ---------------- saved logins ---------------- */
+
+const savedLogins = [
+  { id: 'a', dbUser: 'app_ro', dbName: 'sales', label: 'read-only' },
+  { id: 'b', dbUser: 'app_rw', dbName: 'sales', label: 'read-write', proxy: 'leaf.example.com', home: '/tmp/home-b' },
+];
+
+test('with no saved logins, resolveDbLogin falls through to dbDefaults unchanged', () => {
+  assert.deepEqual(resolveDbLogin(devDb, {}), {
+    ...dbDefaults(devDb), proxy: '', home: '', loginId: '',
+  });
+});
+
+test('with saved logins but no preference, the most recently saved one wins', () => {
+  const r = resolveDbLogin(devDb, { savedLogins });
+  assert.equal(r.user, 'app_rw');
+  assert.equal(r.name, 'sales');
+  assert.equal(r.userFrom, 'saved-login');
+  assert.equal(r.proxy, 'leaf.example.com');
+  assert.equal(r.home, '/tmp/home-b');
+  assert.equal(r.loginId, 'b');
+});
+
+test('a preferred login wins outright, even over a more recently saved one', () => {
+  const r = resolveDbLogin(devDb, { savedLogins, preferredId: 'a' });
+  assert.equal(r.user, 'app_ro');
+  assert.equal(r.userFrom, 'preferred');
+  assert.equal(r.proxy, '');
+  assert.equal(r.loginId, 'a');
+});
+
+test('an unknown preferred id is ignored, falling back to the newest saved login', () => {
+  const r = resolveDbLogin(devDb, { savedLogins, preferredId: 'does-not-exist' });
+  assert.equal(r.loginId, 'b');
 });
 
 /* ---------------- the open tunnel ---------------- */

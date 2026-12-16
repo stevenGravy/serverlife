@@ -241,6 +241,35 @@ export function makeAppsPane(pane, title) {
 }
 
 /**
+ * Every open database tunnel in one pane, instead of a popup per connect —
+ * same trick again: an ordinary pane with no session, its own root div for
+ * dbtunnelspane.js to render into.
+ */
+export async function openDbTunnelsTab(title) {
+  const tab = state.createTab({ title, kind: 'local', connId: null });
+  const pane = await createPane({ tabId: tab.id, kind: 'local', connId: null });
+  makeDbTunnelsPane(pane, title);
+  tab.root = paneNode(pane.id);
+  state.activeTabId = tab.id;
+  state.setActivePane(pane.id);
+  state.emit('tabs');
+  renderPanes();
+  return pane;
+}
+
+export function makeDbTunnelsPane(pane, title) {
+  pane.isDbTunnels = true;
+  pane.title = title || 'DB Tunnels';
+  pane.element.classList.add('db-tunnels-pane');
+  const name = pane.head?.querySelector('.pname');
+  if (name) name.textContent = pane.title;
+  setPaneExplorerVisible(pane, false);
+  pane.dbTunnelsHost = el('div', { class: 'ap-root' });
+  pane.body.append(pane.dbTunnelsHost);
+  return pane;
+}
+
+/**
  * KubeLife's full-cluster browser, as a tab instead of a modal — the exact
  * same trick as a hosts pane (above): an ordinary pane, emptied of its
  * session, with its own root div for kubebrowser.js to render into. A
@@ -2603,6 +2632,7 @@ export async function popPaneToWindow(paneId = state.activePaneId) {
   if (!pane) return false;
   if (pane.isHosts) { status('A hosts pane belongs to its window'); return false; }
   if (pane.isApps) { status('An apps pane belongs to its window'); return false; }
+  if (pane.isDbTunnels) { status('A DB tunnels pane belongs to its window'); return false; }
   if (!pane.termId) { status('That pane has nothing running in it yet'); return false; }
 
   const conn = pane.connId ? state.getConnection(pane.connId) : null;
@@ -3320,6 +3350,7 @@ export function paneTitle(pane, { long = false } = {}) {
   if (pane.isKubeBrowser) return pane.title || 'Kubernetes';
   // Same reasoning again for the apps pane (see makeAppsPane).
   if (pane.isApps) return pane.title || 'Apps';
+  if (pane.isDbTunnels) return pane.title || 'DB Tunnels';
   /*
    * A tmux pane is named by the window it is in, not by the pane id: `%7` is
    * how the protocol refers to it and means nothing to anyone reading a tab
