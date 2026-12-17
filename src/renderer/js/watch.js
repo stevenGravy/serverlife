@@ -294,8 +294,19 @@ async function requestableAmong(records) {
  * What is in it was seen; what is missing from it is not evidence of
  * anything, so nothing is concluded about the absent.
  */
-export async function noteSeen(groupKey, hosts, { now = Date.now(), partial = false } = {}) {
-  const watched = watchedIn(groupKey);
+export async function noteSeen(groupKey, hosts, { now = Date.now(), partial = false, kind = null } = {}) {
+  /*
+   * Only the watches of the kind this list can actually speak to. A group
+   * holds node, kube and database watches side by side under one
+   * `groupKey`, but `hosts` here is always one kind's own list — a node
+   * read knows nothing about a database, and the reverse — so a watch of
+   * a different kind is not "absent from this list", it is simply not
+   * what this list is about. Without this, each kind's own poll read
+   * every *other* kind's watch as missing, and the next poll of that
+   * other kind read it as back: a watched database flipping gone/back
+   * every ten seconds, having never actually left.
+   */
+  const watched = watchedIn(groupKey).filter((w) => (w.kind || null) === kind);
   if (!watched.length) return;
 
   /*
@@ -496,6 +507,12 @@ function ghostFrom(w) {
     missing: true,
     watchKey: w.key,
     group: w.group,
+    // hostKey()'s own kube/db branches match on `groupKey`, not `group` —
+    // without this, a database or kube cluster with no uuid recomputes a
+    // different key once it is a ghost than it had while live, and
+    // `hostsInFolder()` (which matches by that key) can no longer tell
+    // which folder it belongs in: a filed one drops out and is drawn loose.
+    groupKey: w.group,
     missingSince: w.missingSince,
     lastSeen: w.lastSeen,
     name: w.name,

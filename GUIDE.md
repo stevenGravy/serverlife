@@ -2039,6 +2039,11 @@ uuid, hostname, address, labels, when it was last seen — each with a copy
 button, and **Copy the login command** for its cluster. A requestable host can
 be watched too (*Tell me if this host disappears*), and carries the same bell.
 
+**Databases can be watched the same way** — see [Database
+Access](#database-access) — though there is no requestable list for them and
+no node id, so a gone or unchecked database's menu offers only *Stop watching
+and forget it*.
+
 ### Latency to a node
 
 *Latency to this node…* on a Teleport host runs `tsh latency ssh`, which
@@ -3001,6 +3006,16 @@ Kubernetes clusters and apps already are.
   read-only summary. Searchable across database, user and cluster; *Stop
   all* closes every open tunnel at once (with a confirm); a row's click
   opens the same detail dialog a sidebar row's would.
+- **Watch for it leaving the inventory.** Right-click a database → *Tell me
+  if this database disappears* — the same watch an SSH host or Kubernetes
+  cluster already carries (see [Hosts that disappear
+  entirely](#hosts-that-disappear-entirely)): the same **🔔**, the same
+  **⊘ gone**/**? unchecked** row and tooltip, and a toast when it leaves the
+  cluster's list or comes back, checked in the background the same way a
+  watched host is. A gone or unchecked database keeps its row, struck
+  through, with nothing left to click but *Stop watching and forget it* —
+  there is no node id to keep, since Teleport names a database by name,
+  not a uuid.
 - **Help: connecting to databases…**, on the Databases heading, is a short
   reference for Test, Connect, Login, Create certs, saved logins, saved
   profiles, the port override and the DB Tunnels pane in one place.

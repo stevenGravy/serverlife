@@ -11,6 +11,21 @@ tagged `v<version>`.
 
 ---
 
+## [0.45.0] — 2026-12-17
+
+Databases join hosts and clusters as something you can watch for disappearing.
+
+### Added
+
+- **Watch a database for disappearing** — right-click a database → *Tell me
+  if this database disappears*, the same watch SSH hosts and Kubernetes
+  clusters already have: a bell on the row, checked in the background, a
+  toast when it leaves the cluster's inventory or comes back, and a
+  struck-through **⊘ gone**/**? unchecked** row in the meantime with *Stop
+  watching and forget it* on its menu.
+
+---
+
 ## [0.44.0] — 2026-12-16
 
 Database folders, saved logins and profiles, and a DB Tunnels pane — the

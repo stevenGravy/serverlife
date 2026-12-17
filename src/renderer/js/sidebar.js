@@ -7722,8 +7722,23 @@ export function dbFor(profile) {
 export function refreshDbFor(profile) {
   if (!profile?.proxy || dbLoading.has(profile.proxy)) return;
   dbLoading.add(profile.proxy);
-  window.api.db.list({ proxy: profile.proxy }).then((dbs) => {
+  window.api.db.list({ proxy: profile.proxy }).then(async (dbs) => {
     dbCache.set(profile.proxy, { dbs, error: null });
+    /*
+     * The same read answers "what has gone?" for anything being watched —
+     * the database equivalent of what refreshNodes() already does for
+     * nodes in nodewatch.js. Only reached on a read that actually
+     * succeeded, which is what noteSeen() requires before it will
+     * conclude a watched database is gone rather than just unread.
+     *
+     * `partial` matters here exactly as it does for nodes: assuming an
+     * access request narrows the whole certificate, not just the node
+     * list — `tsh db ls` under a narrowed cert reports only what the
+     * request granted, and a database outside it drops out of a read
+     * that otherwise succeeded. Without this, that reads as "gone".
+     */
+    const change = await noteSeen(groupKeyFor(profile), taggedDbsFor(profile), { partial: isNarrowed(profile), kind: 'db' });
+    if (change) announceWatch(change);
   }).catch((e) => {
     dbCache.set(profile.proxy, { dbs: [], error: e.message });
   }).finally(() => {
@@ -7806,6 +7821,25 @@ function saveDbField(key, field, value) {
 function onDbContextMenu(e, d, profile) {
   e.preventDefault();
   e.stopPropagation();
+  /*
+   * A watched database that is gone or unchecked gets the same short menu
+   * a missing/unconfirmed host does (onHostContextMenu): nothing to open,
+   * no user/name to pick, no tunnel to start on a database that cannot
+   * currently be asked anything.
+   */
+  if (d.missing || d.unconfirmed) {
+    contextMenu(e.clientX, e.clientY, [
+      { label: d.name, heading: true },
+      { label: d.missing
+          ? `Gone ${goneFor(d.missingSince)} — last seen ${goneFor(d.lastSeen)} ago`
+          : `Not checked — last confirmed ${goneFor(d.lastSeen)} ago`,
+        disabled: true },
+      { sep: true },
+      { label: 'Stop watching and forget it', icon: '⌦',
+        onClick: async () => { await forgetWatched(d.watchKey); status(`Forgot ${d.name}`); } },
+    ]);
+    return;
+  }
   const checkedDbs = checkedHostObjects().filter((h) => h.kind === 'db');
   if (checkedDbs.length > 1 && checkedDbs.some((h) => h.id === d.id)) {
     contextMenu(e.clientX, e.clientY, [
@@ -7930,6 +7964,13 @@ function onDbContextMenu(e, d, profile) {
       },
     },
     { sep: true },
+    {
+      label: isWatched(d) ? 'Stop watching it' : 'Tell me if this database disappears',
+      icon: isWatched(d) ? '⌦' : '○',
+      title: 'Keeps its last known details, marks it with the bell, and says so if it leaves the cluster',
+      onClick: () => toggleWatch(d, d.groupKey),
+    },
+    { sep: true },
     { label: 'Saved profiles…', onClick: () => openDbProfilesDialog() },
     { label: 'Open tunnels pane', onClick: async () => { const m = await import('./dbtunnelspane.js'); await m.openDbTunnelsPane(); } },
     { label: 'Help: connecting to databases…', icon: '?', onClick: () => openDbHelpDialog() },
@@ -7942,6 +7983,38 @@ export function dbRow(d, profile, opts = {}) {
   // this, a ticked database id has nothing to resolve to, the way a
   // ticked-but-no-longer-drawn host id already resolves to nothing.
   drawnHosts.set(d.id, d);
+  /*
+   * A watched database that has left the cluster's list, or that nobody
+   * has been able to check, is drawn from its watch record rather than
+   * the live shape dbFor() returns — no protocol, no allowed users, no
+   * route, none of what the fields and buttons below need. Drawn as a
+   * plain row rather than threading a guard through every one of those
+   * (inputs, saved logins, Test/Login/Connect), the same choice
+   * missingIn()/ghostFrom() already made for a gone SSH host: a database
+   * you cannot currently reach is not one you can Test or Connect to.
+   */
+  if (d.missing || d.unconfirmed) {
+    const checked = state.checkedHosts.has(d.id);
+    const ck = el('input', {
+      type: 'checkbox', class: 'ck', disabled: true,
+      title: d.missing ? 'This database is no longer in the inventory' : 'Nobody has been able to check this database',
+    });
+    ck.checked = checked;
+    const line = el('div', { class: 'sb-line' },
+      ck,
+      el('span', { class: 'gico', title: d.protocol || 'database', text: dbEngineIcon(d.protocol) }),
+      el('span', { class: 'sb-item-label', text: d.name }),
+      d.missing
+        ? el('span', { class: 'tag gone', text: '⊘ gone ' + goneFor(d.missingSince) })
+        : el('span', { class: 'tag stale', title: unconfirmedLine(d), text: '? unchecked ' + goneFor(d.lastSeen) }));
+    const row = el('div', {
+      class: 'sb-item db-item-row' + (opts.folder ? ' in-folder' : '') + (d.missing ? ' missing' : ' unconfirmed'),
+      style: opts.depth ? `--depth:${opts.depth}` : null,
+      title: d.missing ? missingLine(d) : unconfirmedLine(d),
+    }, line);
+    row.addEventListener('contextmenu', (e) => onDbContextMenu(e, d, profile));
+    return row;
+  }
   const checked = state.checkedHosts.has(d.id);
   const ck = el('input', { type: 'checkbox', class: 'ck', title: 'Select for bulk actions' });
   ck.checked = checked;
@@ -7967,6 +8040,9 @@ export function dbRow(d, profile, opts = {}) {
     el('span', { class: 'gico', title: d.protocol || 'database', text: dbEngineIcon(d.protocol) }),
     el('span', { class: 'sb-item-label', text: d.name }),
     el('span', { class: 'tag', text: d.protocol || 'db' }),
+    showWatchMark() && isWatched(d)
+      ? el('span', { class: 'tag', title: 'You are watching this database — you will be told if it disappears', text: '🔔' })
+      : null,
     exportBtn);
   const row = el('div', {
     class: 'sb-item db-item-row' + (opts.folder ? ' in-folder' : ''),

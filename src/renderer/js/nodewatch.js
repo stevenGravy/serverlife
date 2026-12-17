@@ -1,7 +1,7 @@
 import { state, tpKey } from './state.js';
 import { observe, heartbeatSignature } from './heartbeat.js';
 import { groupKeyFor } from './folders.js';
-import { noteSeen } from './watch.js';
+import { noteSeen, watchedIn } from './watch.js';
 import { isNarrowed, noteRead } from './narrowed.js';
 
 /**
@@ -162,6 +162,16 @@ export async function refreshNodes({ emit = true } = {}) {
       noteRead(p, r.nodes);
       const change = await noteSeen(groupKeyFor(p), r.nodes, { partial: isNarrowed(p) });
       if (change) (await import('./sidebar.js')).announceWatch(change);
+      /*
+       * Databases are read on their own schedule, not this one — but a
+       * watched one needs the same chance to be found gone or back, and
+       * there is nowhere else a background poll for it already runs.
+       * Asked for only when this cluster actually has one watched, so a
+       * cluster nobody is watching a database on pays nothing extra.
+       */
+      if (watchedIn(groupKeyFor(p)).some((w) => w.kind === 'db')) {
+        (await import('./sidebar.js')).refreshDbFor(p);
+      }
       const before = lastSig.has(key) ? lastSig.get(key) : signature(state.teleportNodes.get(key));
       const now = signature(r.nodes);
       state.teleportNodes.set(key, r.nodes);

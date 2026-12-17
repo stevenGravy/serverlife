@@ -591,3 +591,49 @@ test('an empty narrowed read does not start the empty-cluster clock', async () =
   await W.noteSeen(G, [], { now: t0 + 11 * 60 * 1000 });
   assert.equal(W.watchRecord(web1).missingSince, null, 'one real empty read is not corroborated by a narrowed one');
 });
+
+/**
+ * A node, a kube cluster and a database watched for the same cluster all
+ * file under one `groupKey` — there is only one group per Teleport profile,
+ * not one per resource kind. Each kind is read on its own schedule, by its
+ * own list, and a read of one kind has nothing to say about another: a
+ * node-only list does not contain a database, and that must not be read as
+ * the database having gone. Before `kind` was threaded through, it was —
+ * each kind's poll marked every other kind's watch missing, and that kind's
+ * own next poll immediately marked it back: a database flipping gone/back
+ * every few seconds, having never actually left.
+ */
+const devDb = { kind: 'db', groupKey: G, name: 'dev-db', cluster: 'c1' };
+const otherDb = { kind: 'db', groupKey: G, name: 'other-db', cluster: 'c1' };
+
+test('a watch is only judged by a read of its own kind', async () => {
+  await reset();
+  await W.setWatched(web1, G, true);
+  await W.setWatched(devDb, G, true);
+
+  // A node-only read (the default, unnamed kind) notices its own kind
+  // normally, but says nothing about the database sharing its group.
+  await W.noteSeen(G, [web2]);
+  assert.ok(W.watchRecord(web1).missingSince, 'the node watch is still judged normally');
+  assert.equal(W.watchRecord(devDb).missingSince, null,
+    'a database watch must not be judged by a node-only list');
+
+  // And the reverse: a database read judging its own kind must not touch
+  // the node watch, even though they share a group.
+  await W.noteSeen(G, [otherDb], { kind: 'db' });
+  assert.ok(W.watchRecord(devDb).missingSince, 'the database watch is judged by its own list');
+  assert.ok(W.watchRecord(web1).missingSince, 'the node watch is unaffected by the database read');
+});
+
+test('a database watch is noticed missing and back by its own kind of read, same as a node', async () => {
+  await reset();
+  await W.setWatched(devDb, G, true);
+  await W.noteSeen(G, [devDb, otherDb], { kind: 'db' });
+  assert.equal(W.watchRecord(devDb).missingSince, null);
+
+  await W.noteSeen(G, [otherDb], { kind: 'db' });   // dev-db absent, other-db still there
+  assert.ok(W.watchRecord(devDb).missingSince, 'noticed missing from its own kind of list');
+
+  await W.noteSeen(G, [devDb, otherDb], { kind: 'db' });
+  assert.equal(W.watchRecord(devDb).missingSince, null, 'back once its own kind of list has it again');
+});
