@@ -1411,6 +1411,13 @@ sshd will silently ignore.
   `REMOTE HOST IDENTIFICATION HAS CHANGED` after a rebuild. A connection that
   fails this way offers the same fix right in the failed pane — **Forget old
   host key…** — rather than a raw ssh error and a menu item to go find.
+- **A FIDO2/security-key identity** (`IdentityFile` pointing at an
+  `sk-ssh-ed25519`/`sk-ecdsa-sha2-nistp256` key — a YubiKey or similar) just
+  works, even when the machine's default `ssh` cannot drive one on its own:
+  ServerLife finds a capable `ssh` build itself and connects through a config
+  scoped to that one host, so it never has to touch (or risk failing to
+  parse) the real `~/.ssh/config`. You're still prompted for the key's touch
+  and PIN in the terminal, same as from a plain terminal.
 
 ## Teleport
 
@@ -1676,6 +1683,13 @@ version for it alone. Each box shows that line to copy, with *Insert*;
 change the number to the version wanted. A tools version set this way is
 the one used, even for a tsh picked in *Path to tsh*. *Also in local shell
 tabs* sets the every-cluster ones there as well.
+
+**Open local shell for this cluster**, on a cluster heading's menu, opens a
+local terminal with `TELEPORT_HOME` (and, for a cluster with its own proxy,
+`TELEPORT_PROXY`) pinned to that cluster alone — `tsh` and `tctl` run in it
+act on that cluster with no `--proxy` or `--auth-server` needed, and nothing
+else on the machine is affected. The status line says which variables were
+set when the shell opens.
 
 ### What tsh says
 
@@ -2919,7 +2933,8 @@ of its own, with sorting and cards.
   this cluster*): finds that cluster's Grafana app, logs in if needed, and
   opens its dashboard search already filled in with the cluster's name.
   Grafana itself is just an HTTP app like any other — this only saves typing
-  the search.
+  the search. Only shown once the cluster's apps are known to include one;
+  it is left off the menu entirely for a cluster with no Grafana app.
 
 ## Database Access
 

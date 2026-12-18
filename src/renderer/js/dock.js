@@ -5,6 +5,7 @@ import { compileQuery, labelEntries } from './tags.js';
 import { $, $$, el, clear, fmtBytes, fmtRate, fmtDuration, fmtDate } from './util.js';
 import { toast, status, confirm, prompt, modal, field, textInput, select, checkbox } from './ui.js';
 import { macroRunsOn } from './macros.js';
+import { connPayload } from './sessions.js';
 import { nextRunAt, runsBetween, upcoming, describeRepeat, fmtWhen, toLocalInput } from './mxschedule.js';
 
 /**
@@ -1439,13 +1440,7 @@ export async function runMulti(command, runAsLogin = null, {
       if (!t.host) { connIds.push(t.connId); continue; }
     }
     try {
-      const payload = t.host.type === 'teleport'
-        ? {
-            type: 'teleport', name: t.host.name, hostname: t.host.hostname, uuid: t.host.uuid,
-            cluster: t.host.cluster, proxy: t.host.proxy, home: t.host.home || null,
-            ambiguous: !!t.host.ambiguous,
-          }
-        : { type: 'ssh', alias: t.host.alias, configFile: t.host.configFile || null, id: t.host.id };
+      const payload = connPayload(t.host);
       // Explicit "run as" wins; otherwise reuse whatever worked for this host.
       const login = loginForTarget(t, runAsLogin);
       const created = await window.api.conn.create(payload, { login });

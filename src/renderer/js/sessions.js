@@ -56,6 +56,11 @@ export function connPayload(host) {
     // An alias from an extra config file is only findable with `ssh -F`.
     configFile: host.configFile || null, id: host.id,
     proxyJump: host.proxyJump || null,
+    identityFile: host.identityFile || null,
+    // Already resolved by `ssh -G` when this host was listed — needed if the
+    // main process has to write a scoped config for this one alias alone.
+    hostname: host.hostname || null,
+    port: host.port || null,
   };
 }
 

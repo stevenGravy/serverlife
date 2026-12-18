@@ -46,10 +46,25 @@ function authProbe(target, opts = {}) {
   for (const o of String(opts.extraOptions || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
     args.push('-o', o.replace(/^-o\s*/, ''));
   }
+  /*
+   * A FIDO2/security-key identity that this machine's default ssh has no
+   * built-in route to needs a client that does. Safe to switch to here
+   * specifically because every detail this probe needs (`target`, port,
+   * identity, jump host) is already explicit on the command line above —
+   * unlike a real connection, nothing here depends on the alias resolving
+   * through the user's own `~/.ssh/config`, so `-F /dev/null` can skip it
+   * outright rather than risk a different client refusing to parse it (see
+   * connections.js's own comment on `UseKeychain` for why that risk is real).
+   */
+  let bin = sshbin.findSsh();
+  if (opts.identityFile && sshbin.looksLikeSecurityKeyIdentity(opts.identityFile) && !sshbin.supportsSecurityKeys(bin)) {
+    const capable = sshbin.findSecurityKeyCapableSsh();
+    if (capable) { bin = capable; args.unshift('-F', '/dev/null'); }
+  }
   args.push(target, 'true');
 
   return new Promise((resolve) => {
-    execFile(sshbin.findSsh(), args, {
+    execFile(bin, args, {
       timeout: opts.timeout || 30000,
       maxBuffer: 4 * 1024 * 1024,
       env: sshbin.sshEnv ? sshbin.sshEnv() : process.env,

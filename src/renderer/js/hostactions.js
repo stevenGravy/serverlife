@@ -2,6 +2,7 @@ import { state } from './state.js';
 import { el, clear, fmtBytes, fmtDate, fmtDuration } from './util.js';
 import { modal, field, textInput, select, toast, status, checkbox, contextMenu } from './ui.js';
 import { labelEntries } from './tags.js';
+import { connPayload } from './sessions.js';
 
 /**
  * Host-level actions that need a live connection but not a terminal:
@@ -58,18 +59,7 @@ export async function ensureConnection(host, login, { fresh = false } = {}) {
   }
 
   async function dial(mfa) {
-    const payload = host.type === 'teleport'
-      ? {
-          type: 'teleport', name: host.name, hostname: host.hostname, uuid: host.uuid,
-          cluster: host.cluster, proxy: host.proxy, home: host.home || null,
-          ambiguous: !!host.ambiguous,
-        }
-      // A host defined in the app carries its own details instead of an alias.
-      : {
-          type: 'ssh', alias: host.alias, name: host.name, direct: host.direct || null,
-          configFile: host.configFile || null, id: host.id,
-          proxyJump: host.proxyJump || null,
-        };
+    const payload = connPayload(host);
     const created = await window.api.conn.create(payload, { login, transport: mfa ? 'tsh' : undefined });
     state.setConnection(created.id, {
       id: created.id, label: created.label, target: created.target,

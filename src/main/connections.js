@@ -23,6 +23,7 @@ const { TransferQueue } = require('./transfers');
 const teleport = require('./teleport');
 const beams = require('./beams');
 const sshbin = require('./sshbin');
+const sshconfig = require('./sshconfig');
 const sockets = require('./sockets');
 
 const RUNTIME_DIR = path.join(os.tmpdir(), 'serverlife-' + (process.getuid ? process.getuid() : 'u'));
@@ -586,6 +587,11 @@ class Connection extends EventEmitter {
     return { ...sshbin.sshEnv(), ...teleport.tshEnv(this.tshHome, proxy), ...(extra || {}) };
   }
 
+  /** Which ssh binary to spawn — the default, unless this spec was built against a scoped config for a security key the default ssh can't drive. */
+  sshBin() {
+    return this.spec.sshBinOverride || sshbin.findSsh();
+  }
+
   tshTarget() {
     const node = this.spec.node || {};
     const login = this.spec.login;
@@ -619,7 +625,7 @@ class Connection extends EventEmitter {
     if (!SUPPORTS_MUX) return Promise.resolve(this.state === 'connected');
     return new Promise((resolve) => {
       const args = this.sshArgs(['-O', 'check', this.target]);
-      execFile(sshbin.findSsh(), args, { timeout: 8000, env: this.procEnv() }, (err) => resolve(!err));
+      execFile(this.sshBin(), args, { timeout: 8000, env: this.procEnv() }, (err) => resolve(!err));
     });
   }
 
@@ -684,7 +690,7 @@ class Connection extends EventEmitter {
           const args = this.sshArgs([
             '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-T', this.target, 'true',
           ]);
-          execFile(sshbin.findSsh(), args, { timeout: 40000, env: this.procEnv() }, (err, stdout, stderr) => {
+          execFile(this.sshBin(), args, { timeout: 40000, env: this.procEnv() }, (err, stdout, stderr) => {
             if (err) {
               const msg = cleanupError(String(stderr || '')) || 'Could not connect';
               return reject(new Error(msg));
@@ -752,7 +758,7 @@ class Connection extends EventEmitter {
           err ? reject(err) : resolve();
         };
 
-        this.master = pty.spawn(sshbin.findSsh(), args, {
+        this.master = pty.spawn(this.sshBin(), args, {
           name: 'xterm-256color',
           cols: 100,
           rows: 30,
@@ -933,7 +939,7 @@ class Connection extends EventEmitter {
   execResult(command, opts = {}) {
     return new Promise((resolve) => {
       const useTsh = this.transport === 'tsh' || this.transport === 'beam';
-      const file = useTsh ? teleport.findTsh() : sshbin.findSsh();
+      const file = useTsh ? teleport.findTsh() : this.sshBin();
       const args = this.transport === 'beam'
         ? this.beamArgs(command)
         : useTsh
@@ -1104,7 +1110,7 @@ class Connection extends EventEmitter {
     await this.connect();
     const isBeam = this.transport === 'beam';
     const useTsh = this.transport === 'tsh' || isBeam;
-    const file = useTsh ? teleport.findTsh() : sshbin.findSsh();
+    const file = useTsh ? teleport.findTsh() : this.sshBin();
     /*
      * -N, "forwarding only": the session holds the forwards and runs nothing.
      * Only the interactive session gets it — exec, SFTP and the probes on the
@@ -1157,7 +1163,7 @@ class Connection extends EventEmitter {
     if (!command) throw new Error('no command given');
     const isBeam = this.transport === 'beam';
     const useTsh = this.transport === 'tsh' || isBeam;
-    const file = useTsh ? teleport.findTsh() : sshbin.findSsh();
+    const file = useTsh ? teleport.findTsh() : this.sshBin();
     const args = isBeam
       ? this.beamArgs(command)
       : useTsh
@@ -1352,7 +1358,7 @@ class Connection extends EventEmitter {
   _controlCommand(op, kind, spec) {
     return new Promise((resolve, reject) => {
       const args = this.sshArgs(['-O', op, `-${kind}`, spec, this.target]);
-      execFile(sshbin.findSsh(), args, { timeout: 15000, env: this.procEnv() }, (err, stdout, stderr) => {
+      execFile(this.sshBin(), args, { timeout: 15000, env: this.procEnv() }, (err, stdout, stderr) => {
         const out = ((stderr || '') + (stdout || '')).trim();
         if (err) return reject(new Error(cleanupError(out) || out || `ssh -O ${op} failed`));
         resolve(out);
@@ -1505,7 +1511,7 @@ class Connection extends EventEmitter {
     if (this.transport === 'mux') {
       const args = this.sshArgs(['-W', `${host}:${port}`, this.target]);
       return new Promise((resolve) => {
-        const p = spawn(sshbin.findSsh(), args, { stdio: ['ignore', 'pipe', 'pipe'], env: this.procEnv() });
+        const p = spawn(this.sshBin(), args, { stdio: ['ignore', 'pipe', 'pipe'], env: this.procEnv() });
         let banner = '';
         let err = '';
         let settled = false;
@@ -1815,7 +1821,7 @@ class Connection extends EventEmitter {
       // No master to attach to: hold the tunnel open with its own ssh process.
       proc = await new Promise((resolve, reject) => {
         const args = this.sshArgs(['-N', `-${fwd.kind}`, spec, this.target]);
-        const p = spawn(sshbin.findSsh(), args, { stdio: ['ignore', 'ignore', 'pipe'], env: this.procEnv() });
+        const p = spawn(this.sshBin(), args, { stdio: ['ignore', 'ignore', 'pipe'], env: this.procEnv() });
         let err = '';
         p.stderr.on('data', (d) => { err += d.toString(); });
         p.on('error', reject);
@@ -2033,7 +2039,7 @@ class Connection extends EventEmitter {
     await this.connect();
     const script = MONITOR_SCRIPT(interval);
     const useTsh = this.transport === 'tsh' || this.transport === 'beam';
-    const file = useTsh ? teleport.findTsh() : sshbin.findSsh();
+    const file = useTsh ? teleport.findTsh() : this.sshBin();
     const args = this.transport === 'beam'
       ? this.beamArgs(script)
       : useTsh
@@ -2085,7 +2091,7 @@ class Connection extends EventEmitter {
     clearInterval(this._health);
     this._teardownChildren();
     await new Promise((resolve) => {
-      execFile(sshbin.findSsh(), this.sshArgs(['-O', 'exit', this.target]), { timeout: 6000, env: this.procEnv() }, () => resolve());
+      execFile(this.sshBin(), this.sshArgs(['-O', 'exit', this.target]), { timeout: 6000, env: this.procEnv() }, () => resolve());
     });
     if (this.master) { try { this.master.kill(); } catch { /* the master may already have exited */ } this.master = null; }
     this._connecting = null;
@@ -2316,6 +2322,30 @@ class ConnectionManager extends EventEmitter {
       };
     } else {
       const target = login ? `${login}@${host.alias}` : host.alias;
+      let configFile = host.configFile || null;
+      let sshBinOverride = null;
+      /*
+       * A FIDO2/security-key identity this machine's default ssh cannot
+       * reach on its own (see sshbin.supportsSecurityKeys) needs a
+       * different client — but that client reading the user's real
+       * ssh_config risks the same file-wide parse failure `UseKeychain`
+       * causes a standard OpenSSH build, even from a `Host` block that has
+       * nothing to do with this one: one option neither recognises is
+       * enough to make it refuse the whole file. A config scoped to just
+       * this alias — nothing but its own already-resolved HostName, Port
+       * and IdentityFile — sidesteps that; `sshBinOverride` is which binary
+       * actually gets spawned against it.
+       */
+      if (host.hostname && sshbin.looksLikeSecurityKeyIdentity(host.identityFile)
+          && !sshbin.supportsSecurityKeys(sshbin.findSsh())) {
+        const capable = sshbin.findSecurityKeyCapableSsh();
+        if (capable) {
+          const scoped = await sshconfig.writeScopedHostConfig(this.configDir, {
+            alias: host.alias, hostname: host.hostname, port: host.port, identityFile: host.identityFile,
+          }).catch(() => null);
+          if (scoped) { configFile = scoped; sshBinOverride = capable; }
+        }
+      }
       spec = {
         type: 'ssh',
         target,
@@ -2326,9 +2356,10 @@ class ConnectionManager extends EventEmitter {
          * ~/.ssh/config names nothing, because naming it would exclude the
          * system config and the defaults ssh applies on its own.
          */
-        configFile: host.configFile || null,
+        configFile,
         identityFile: host.identityFile || null,
         proxyJump: host.proxyJump || null,
+        sshBinOverride,
         label: host.alias + (login ? ` (${login})` : ''),
         host,
         login,

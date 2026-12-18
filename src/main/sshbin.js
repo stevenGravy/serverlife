@@ -69,6 +69,88 @@ function setSshPath(p) {
   return override;
 }
 
+/**
+ * Best guess from the file name alone, for when there is no `.pub` to read:
+ * the demo key this was written against (`id_ed25519_sk_yubikey_demo`) and
+ * anything following the same `_sk`/`-sk` convention. Weak evidence, but the
+ * only kind left once the real pubkey can't be checked.
+ */
+const SK_FILENAME_RE = /(^|[-_])sk([-_]|$)/i;
+const SK_KEYTYPE_RE = /^sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com\b/;
+
+/** Is this identity a FIDO2/security-key (`sk-`) key, not a plain one? */
+function looksLikeSecurityKeyIdentity(identityFile) {
+  if (!identityFile) return false;
+  try {
+    const pub = identityFile.endsWith('.pub') ? identityFile : `${identityFile}.pub`;
+    if (fs.existsSync(pub)) return SK_KEYTYPE_RE.test(fs.readFileSync(pub, 'utf8'));
+  } catch { /* unreadable .pub: fall through to the filename guess */ }
+  return SK_FILENAME_RE.test(path.basename(identityFile));
+}
+
+/**
+ * Where an OpenSSH install keeps the security-key middleware that actually
+ * talks to hardware — a sibling of `ssh` itself (`<prefix>/bin/ssh` next to
+ * `<prefix>/libexec/ssh-sk-helper`), true of both macOS's own install and a
+ * Homebrew one.
+ */
+function skHelperFor(sshPath) {
+  try { return path.join(path.dirname(path.dirname(sshPath)), 'libexec', WINDOWS ? 'ssh-sk-helper.exe' : 'ssh-sk-helper'); }
+  catch { return null; }
+}
+
+const skCapabilityCache = new Map();
+
+/**
+ * Can this ssh reach a hardware security key on its own? macOS ships
+ * `ssh-sk-helper` but links it against nothing — confirmed with
+ * `otool -L /usr/libexec/ssh-sk-helper`, no libfido2 — so it needs an
+ * explicit `SecurityKeyProvider` this app never sets. Homebrew's own build
+ * links the helper straight to `libfido2`, so it needs nothing extra.
+ * Inconclusive probes (missing `otool`/`ldd`, an unreadable helper) default
+ * to true: a wrong "yes" is a connection that fails the way it always did,
+ * a wrong "no" would turn away a client that would have worked.
+ */
+function supportsSecurityKeys(sshPath) {
+  if (skCapabilityCache.has(sshPath)) return skCapabilityCache.get(sshPath);
+  let ok = true;
+  try {
+    const helper = skHelperFor(sshPath);
+    if (helper && fs.existsSync(helper)) {
+      if (process.platform === 'darwin') {
+        ok = /fido2/i.test(execFileSync('otool', ['-L', helper], { encoding: 'utf8', timeout: 5000 }));
+      } else if (process.platform === 'linux') {
+        ok = /fido2/i.test(execFileSync('ldd', [helper], { encoding: 'utf8', timeout: 5000 }));
+      }
+    } else if (helper) {
+      // No helper at all beside this ssh: no route to hardware keys, built
+      // in or external, so this one genuinely cannot do it.
+      ok = false;
+    }
+  } catch { /* leave the optimistic default */ }
+  skCapabilityCache.set(sshPath, ok);
+  return ok;
+}
+
+/** Installs worth checking only once a security key needs one that actually works. */
+function securityKeyExtraCandidates() {
+  if (WINDOWS) return [];
+  return [
+    '/opt/homebrew/opt/openssh/bin/ssh', // Homebrew's OpenSSH is keg-only, so this is its real path
+    '/usr/local/opt/openssh/bin/ssh',    // same, on an Intel Mac's Homebrew prefix
+  ];
+}
+
+/** The first installed ssh, of any already-checked candidate, that can reach a security key unaided. */
+function findSecurityKeyCapableSsh() {
+  const bare = WINDOWS ? 'ssh.exe' : 'ssh';
+  for (const p of [...candidates(), ...securityKeyExtraCandidates()]) {
+    if (!p || p === bare) continue;
+    try { if (fs.existsSync(p) && supportsSecurityKeys(p)) return p; } catch { /* not a candidate */ }
+  }
+  return null;
+}
+
 /** Ask the OS, for an install in a place worth not hard-coding. */
 function whichSsh() {
   try {
@@ -210,4 +292,5 @@ function sshEnv(extra) {
 module.exports = {
   findSsh, sshAvailable, sshStatus, setSshPath, sshEnv, findTool, toolAvailable,
   sshVersion, supportsFeature, parseSshVersion,
+  looksLikeSecurityKeyIdentity, supportsSecurityKeys, findSecurityKeyCapableSsh,
 };

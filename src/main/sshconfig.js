@@ -150,6 +150,31 @@ function resolveHost(alias, extraArgs = []) {
 }
 
 /**
+ * A config file holding nothing but one alias's already-resolved Host block
+ * — written only for the one case that needs an ssh other than the user's
+ * normal one to read none of their real config: a FIDO2/security-key
+ * identity whose middleware lives in a different client (see
+ * connections.js's `securityKeyProviderArgs`/binary selection), and that
+ * client would otherwise have to parse the user's actual `~/.ssh/config`,
+ * which can carry options only Apple's own ssh understands — `UseKeychain`
+ * in an unrelated `Host` block is enough to make a standard OpenSSH client
+ * refuse the whole file, not just skip the one option. A minimal synthetic
+ * file sidesteps that entirely, the same way Teleport's own generated
+ * config already does for its nodes.
+ */
+async function writeScopedHostConfig(dir, { alias, hostname, user, port, identityFile }) {
+  await fsp.mkdir(dir, { recursive: true });
+  const file = path.join(dir, `host-${String(alias).replace(/[^\w.-]/g, '_')}.conf`);
+  const lines = [`Host ${alias}`, `    HostName ${hostname}`];
+  if (user) lines.push(`    User ${user}`);
+  if (port && Number(port) !== 22) lines.push(`    Port ${port}`);
+  if (identityFile) lines.push(`    IdentityFile ${identityFile}`, '    IdentitiesOnly yes');
+  lines.push('Host *', '    StrictHostKeyChecking accept-new');
+  await fsp.writeFile(file, `${lines.join('\n')}\n`, { mode: 0o600 });
+  return file;
+}
+
+/**
  * The config files to read, primary first.
  *
  * Each extra file is a *root*, not an include: its hosts are resolved with
@@ -659,4 +684,5 @@ module.exports = {
   appendTshConfig, tshConfigStatus,
   addHostToConfig, removeHostFromConfig, managedAliases, CONFIG_PATH,
   findHostBlock, hostBlockPreview, removeHostFromFile, readAliasFromFile,
+  writeScopedHostConfig,
 };

@@ -2561,11 +2561,22 @@ function openGroupMenu(x, y, key, title, profile) {
       title: 'Its nodes, the clusters it trusts and its beams — nothing else',
       onClick: () => refreshProfile(profile),
     } : null,
-    profile ? {
-      label: 'Go to Grafana…',
-      title: 'Open this cluster’s Grafana app, searching its dashboards for this cluster’s name',
-      onClick: () => openGrafanaFor(profile.cluster || profile.proxy, profile),
-    } : null,
+    // Hidden once this cluster's apps are known and none of them is Grafana —
+    // until then (nothing fetched yet) it still shows, same optimism as
+    // appsGroup() itself, and the fetch kicked off here means the next time
+    // this menu opens it will already know.
+    profile ? (() => {
+      const info = appsFor(profile);
+      if (!info) refreshAppsFor(profile);
+      const hasGrafana = info?.apps?.some(
+        (a) => /grafana/i.test(a.name) || /grafana/i.test(a.description || ''));
+      if (info && !hasGrafana) return null;
+      return {
+        label: 'Go to Grafana…',
+        title: 'Open this cluster’s Grafana app, searching its dashboards for this cluster’s name',
+        onClick: () => openGrafanaFor(profile.cluster || profile.proxy, profile),
+      };
+    })() : null,
     profile ? {
       label: 'Cloud sessions…',
       title: 'Every AWS/Azure/GCP CLI proxy running right now, across every cluster — not just this one',
@@ -2704,6 +2715,21 @@ function openGroupMenu(x, y, key, title, profile) {
         label: 'tsh environment for this cluster\u2026', icon: '$',
         onClick: async () => (await import('./tshenv.js')).editClusterEnv(profile),
       },
+      {
+        label: 'Open local shell for this cluster', icon: '>_',
+        title: 'A terminal with TELEPORT_HOME (and TELEPORT_PROXY) pinned to this cluster, '
+          + 'so tsh and tctl in it act on this cluster alone \u2014 no --proxy or --auth-server needed.',
+        onClick: async () => {
+          const { openLocalShell } = await import('./sessions.js');
+          await openLocalShell(undefined, {
+            title: `shell \u00B7 ${profile.cluster || profile.proxy}`,
+            teleportHome: profile.homeDir,
+            env: profile.proxy ? { TELEPORT_PROXY: profile.proxy } : undefined,
+          });
+          status(`Opened a shell for ${profile.cluster || profile.proxy} \u2014 TELEPORT_HOME=${profile.homeDir || '(default)'}`
+            + (profile.proxy ? `, TELEPORT_PROXY=${profile.proxy}` : ''), 8000);
+        },
+      },
       profile.expired ? null : {
         label: 'Active sessions\u2026', icon: '\u21C4',
         title: 'Who is in what right now \u2014 and watch, join or moderate the SSH and Kubernetes ones',
@@ -2828,6 +2854,7 @@ const GROUP_MENU_SECTIONS = [
   ['cluster', /^go to grafana/i],
   ['cluster', /^copy login cmd/i],
   ['cluster', /^tsh environment/i],
+  ['cluster', /^open local shell for this cluster/i],
   ['cluster', /^log ?in\b/i],
   ['cluster', /^log ?out\b/i],
   ['ssh', /^new host in this config/i],
@@ -5362,6 +5389,7 @@ export function pickLogin(logins, host, { title = 'Open as user', subtitle, note
 
 function renderHostsTab() {
   const panel = $('#sb-panel-hosts');
+  const savedScrollTop = panel.scrollTop;
   clear(panel);
   drawnHosts.clear();
 
@@ -5373,6 +5401,7 @@ function renderHostsTab() {
         el('span', { class: 'sb-radar-blip b2' }),
         el('span', { class: 'sb-radar-blip b3' })),
       el('div', { class: 'sb-scanning-text', text: 'Loading inventory…' })));
+    panel.scrollTop = savedScrollTop;
     return;
   }
 
@@ -5975,6 +6004,7 @@ function renderHostsTab() {
   }
 
   applyGroupOrder(panel);
+  panel.scrollTop = savedScrollTop;
 }
 
 /**

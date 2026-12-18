@@ -349,6 +349,10 @@ The short version:
   suggestions to copy or insert, and checked by `ssh -G` / `kubectl config
   view` before anything is saved; plus a picker of common ssh options (only
   one key file, no keys, no agent…) for hosts and saved profiles.
+- **FIDO2/security-key identities (YubiKey and similar) just work** — even when
+  the machine's default `ssh` can't drive one, ServerLife finds a build that
+  can and connects through a config scoped to that one host, rather than
+  risk failing to parse the real `~/.ssh/config`.
 - **Folders in the host list**, per cluster and per ssh_config: drag a node in,
   or give the folder a tag rule — `env=prod and (role:web or role:api) and not
   name=web-canary` — and it fills itself. Nested, with icons and colours, a

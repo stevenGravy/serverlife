@@ -11,6 +11,41 @@ tagged `v<version>`.
 
 ---
 
+## [0.46.0] — 2026-12-18
+
+A YubiKey (or other FIDO2 security key) now works as an SSH identity without
+fighting the machine's default `ssh`, plus a local shell scoped to one
+Teleport cluster and a quieter Grafana menu.
+
+### Added
+
+- **Open local shell for this cluster**, on a cluster heading's menu: a
+  local terminal with `TELEPORT_HOME` (and `TELEPORT_PROXY`, for a cluster
+  with its own proxy) pinned to that cluster, so `tsh`/`tctl` in it act on
+  that cluster alone. The status line says which variables were set.
+- **FIDO2/security-key SSH identities (YubiKey and similar) now just work.**
+  When an ssh_config host's `IdentityFile` is a security key the machine's
+  default `ssh` can't drive on its own, ServerLife finds a build that can and
+  connects through a config scoped to that one host — never touching (or
+  risking a parse failure on) the real `~/.ssh/config`.
+
+### Changed
+
+- **Go to Grafana…**, on a cluster's right-click menu, is left off entirely
+  for a cluster with no Grafana app instead of always being offered.
+
+### Fixed
+
+- **Ticking a host checkbox no longer scrolls the host list back to the
+  top.** Toggling a selection rebuilds the list; the scroll position is now
+  kept across that rebuild.
+- **An ssh_config alias with an explicit `IdentityFile` now actually uses
+  it when opened from the sidebar, a macro, or a saved request** — the
+  payload those paths sent to open the connection had silently dropped it,
+  so only the default identity (or none) was ever offered.
+
+---
+
 ## [0.45.0] — 2026-12-17
 
 Databases join hosts and clusters as something you can watch for disappearing.
