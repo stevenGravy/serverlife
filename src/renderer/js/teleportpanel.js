@@ -1409,6 +1409,55 @@ export async function doLogout(p) {
 }
 
 /**
+ * Remove a cluster from the sidebar entirely, whichever of the three places
+ * it currently lives reaching for it: a live certificate, a saved login
+ * record, or the leftover files of an already-expired profile. One
+ * confirmation naming what actually applies, rather than sending someone to
+ * Logout and then to Forget for the same cluster.
+ */
+export async function removeCluster(profile) {
+  const where = profile.cluster || profile.proxy;
+  const saved = await window.api.teleport.savedLogins().catch(() => []);
+  const savedRecord = saved.find((t) => t.proxy === profile.proxy
+    && (t.home || '') === (profile.homeDir || profile.home || ''));
+  const live = !profile.expired;
+
+  const ok = await confirm({
+    title: `Remove ${where}?`,
+    message: `This removes ${where} from the sidebar.`,
+    detail: [
+      live ? 'Logs out, deleting the certificate.' : 'Deletes what tsh has left of the expired profile.',
+      savedRecord ? 'Also forgets the saved login kept for logging back in.' : null,
+      'Nothing on the cluster itself is touched, and logging in again recreates it here.',
+    ].filter(Boolean).join('\n'),
+    confirmLabel: 'Remove',
+    danger: true,
+  });
+  if (!ok) return;
+
+  status(`Removing ${where}…`, 0);
+  try {
+    if (live) {
+      const r = await window.api.teleport.logout({ proxy: profile.proxy, home: profile.homeDir });
+      if (!r.ok) throw new Error(firstLine(r.output) || 'tsh logout failed');
+      deliberateLogouts.add(logoutKey(profile.proxy, profile.homeDir));
+    } else {
+      const r = await window.api.teleport.removeProfile({ proxy: profile.proxy, home: profile.homeDir });
+      if (!r?.ok) throw new Error(r?.error || 'Could not remove that profile');
+    }
+    if (savedRecord) await window.api.teleport.deleteSavedLogin(savedRecord.id);
+
+    toast(`Removed ${where}`, 'success');
+    await noteLoggedOut(groupKeyFor(profile)).catch(() => {});
+    const { refreshInventory, loadSavedClusters } = await import('./sidebar.js');
+    await refreshInventory();
+    await loadSavedClusters();
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally { status(''); }
+}
+
+/**
  * The ⏳ "expires soon" badge's own click: log out and straight back in,
  * one confirmation instead of Logout's dialog followed by hunting for
  * Login. Saves the cluster first if it is not already — `doLogin` right

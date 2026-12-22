@@ -1691,6 +1691,13 @@ act on that cluster with no `--proxy` or `--auth-server` needed, and nothing
 else on the machine is affected. The status line says which variables were
 set when the shell opens.
 
+**Remove this cluster…**, on a cluster heading's menu, takes it out of the
+sidebar in one step: logging out (or, for an already-expired profile,
+deleting what tsh has left of it) and forgetting any saved login kept for
+logging back in — one confirmation naming what actually applies, instead of
+Logout followed by hunting for Forget for the same cluster. Nothing on the
+cluster itself is touched, and logging in again recreates it here.
+
 ### What tsh says
 
 *Status (tsh status)…* on a cluster's heading — and the **Status** button on its

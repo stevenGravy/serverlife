@@ -2707,6 +2707,13 @@ function openGroupMenu(x, y, key, title, profile) {
             onClick: async () => (await import('./teleportpanel.js')).doLogout(profile),
           },
       {
+        label: 'Remove this cluster…', icon: '\u2715',
+        title: profile.expired
+          ? 'Delete what tsh has left of this profile, and forget the saved login if there is one'
+          : 'Log out and forget the saved login, so this cluster stops being listed here',
+        onClick: async () => (await import('./teleportpanel.js')).removeCluster(profile),
+      },
+      {
         label: 'Copy login cmd', icon: '\u29C9',
         onClick: () => copyLoginCommand(profile),
       },
@@ -2857,6 +2864,7 @@ const GROUP_MENU_SECTIONS = [
   ['cluster', /^open local shell for this cluster/i],
   ['cluster', /^log ?in\b/i],
   ['cluster', /^log ?out\b/i],
+  ['cluster', /^remove this cluster/i],
   ['ssh', /^new host in this config/i],
   ['ssh', /^edit this ssh config/i],
   ['ssh', /^re-read the config files/i],

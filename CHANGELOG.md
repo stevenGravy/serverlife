@@ -11,6 +11,18 @@ tagged `v<version>`.
 
 ---
 
+## [0.47.0] — 2026-12-22
+
+### Added
+
+- **Remove this cluster…**, on a cluster heading's menu: logs out (or, for
+  an already-expired profile, deletes what tsh has left of it) and forgets
+  any saved login kept for logging back in, in one confirmation that names
+  what actually applies — instead of Logout followed by hunting for Forget
+  for the same cluster.
+
+---
+
 ## [0.46.0] — 2026-12-18
 
 A YubiKey (or other FIDO2 security key) now works as an SSH identity without
