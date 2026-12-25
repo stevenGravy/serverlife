@@ -1441,6 +1441,15 @@ sshd will silently ignore.
   OpenSSH transport: the certificate is issued by the root and the node wants
   the leaf's role mapping, so the session pane says the transport was forced
   rather than letting the connection fail.
+- **A session that is proxied slowly.** A node reached the normal way — OpenSSH's
+  `ControlMaster`, shared through `tsh proxy ssh` — is timed as it opens, and
+  again every 30 seconds while it stays open. Taking longer than the chosen
+  threshold shows a 🐢 button in the pane header and, the first time, a toast —
+  both copy the exact `tsh ssh <target>` command, which skips ServerLife's own
+  proxying and talks to the node directly. Settings →
+  **Warn when a Teleport session is proxied slowly** sets the threshold (2,
+  4, 8 or 15 seconds) or turns the check off; a session already on the `tsh`
+  or beam transport is unaffected, since it already is that direct route.
 - **Access requests.** List them with their state, see details, create new ones,
   **assume** approved roles, and drop them when done. Assumed requests are
   marked on the profile.
@@ -3440,6 +3449,12 @@ you allow it each time — type into one.
   list, give it a name, and type what to ask — sent once it is ready.
 - **Pick up a past conversation** from the + menu: the last one, or *choose…*
   where the tool has a list (Claude Code, Codex, Copilot, Pi).
+- **Reopened on restart.** The first window, on launch, offers to reopen the
+  conversations that were open when the app last closed — each one resumed
+  (`--continue` and the like), the same way an unfinished terminal layout is
+  offered back. Only tools able to resume are offered; reopen all, just one
+  row, or *Not now* and answer again next launch. *Always restore without
+  asking* skips the question from then on.
 - **Ask the AI about this.** Right-click selected output — or a pane with
   nothing selected, for what is on screen — or a host in the list. It is put
   into the assistant's input, with where it came from, for you to add the

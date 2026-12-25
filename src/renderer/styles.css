@@ -4394,6 +4394,9 @@ input.needed, textarea.needed {
 .pane-head .pteleport { color: var(--accent); font-weight: 700; }
 .pane-head .pteleport:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 
+.pane-head .platency { color: var(--warn, #d9822b); font-weight: 700; }
+.pane-head .platency:hover { background: color-mix(in srgb, var(--warn, #d9822b) 18%, transparent); }
+
 /* The server mark beside an SSH or Teleport host's name (hosticons.js), the ☸'s counterpart. */
 .srv-ico {
   display: inline-flex; align-items: center; flex: none;

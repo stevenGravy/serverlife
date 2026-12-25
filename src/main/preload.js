@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld('api', {
     savedRead: (file) => call('ai:savedRead', file),
     savedDelete: (file) => call('ai:savedDelete', file),
     savedReveal: (file) => call('ai:savedReveal', file),
+    saveSessions: (list) => call('ai:saveSessions', list),
+    getSessions: () => call('ai:getSessions'),
   },
   vnet: {
     start: (opts) => call('vnet:start', opts),
@@ -479,6 +481,7 @@ contextBridge.exposeInMainWorld('api', {
     onState: (h) => on('conn:state', h),
     onLog: (h) => on('conn:log', h),
     onInfo: (h) => on('conn:info', h),
+    onLatency: (h) => on('conn:latency', h),
     onChanged: (h) => on('conn:changed', h),
   },
 

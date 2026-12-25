@@ -298,8 +298,10 @@ The short version:
   when any are outstanding, `tsh status` on any cluster, session recordings with
   playback and transcript search, tag search over labels, `tsh config` written
   into `~/.ssh/config` for the tools that only speak ssh, and latency measured
-  to a node. A saved cluster can be pinned to the Hosts tab, so logging out
-  does not take its group and its watched hosts with it.
+  to a node — including an automatic check on a proxied session itself, with a
+  one-click `tsh ssh` fallback command when it is running slow. A saved cluster
+  can be pinned to the Hosts tab, so logging out does not take its group and
+  its watched hosts with it.
 - **Beams and Phases** — beams listed inside their cluster (beams.sh and
   beams.run clusters by default), started from a saved Phase with chosen roles
   delegated, and Phases built, forked, edited and deleted from a tab beside
@@ -500,6 +502,8 @@ that:
   responses…* reads them back, copies them, or gives one to the assistant again.
 - **Pick up a past conversation** carries on the last one, or chooses from the
   tool's own list, where the tool has one.
+- **Reopened on restart** — the conversations open when the app last closed
+  are offered back on the next launch, each resumed rather than started fresh.
 - **Names** — double-click a tab to rename it; a name given when it opens is
   passed to tools that take one (Claude Code, Copilot, Pi).
 

@@ -1185,6 +1185,30 @@ async function createPane({ tabId, kind, connId, cwd, graphic = false, explorerS
   state.on('teleportPresence', syncTeleportBtn);
   setTimeout(syncTeleportBtn, 0);
 
+  /*
+   * A Teleport session proxied through our own mux that keeps measuring
+   * slow — the 'latency' event fired from main.js's `conn:latency` (see
+   * Connection._reportLatency in connections.js) names the exact `tsh ssh`
+   * command to copy instead of staying on this connection.
+   */
+  const latencyBtn = el('button', {
+    class: 'icon-btn sm platency hidden', type: 'button', text: '🐢',
+    title: 'This session is proxied slowly — click to copy a direct tsh ssh command',
+    onClick: (e) => {
+      e.stopPropagation();
+      const info = state.latency?.get(state.getPane(id)?.connId);
+      if (!info?.tshCommand) return;
+      window.api.clipboard.write(info.tshCommand);
+      toast('Copied: ' + info.tshCommand);
+    },
+  });
+  const syncLatencyBtn = () => {
+    const info = state.latency?.get(state.getPane(id)?.connId);
+    latencyBtn.classList.toggle('hidden', !info?.bad);
+  };
+  state.on('latency', syncLatencyBtn);
+  setTimeout(syncLatencyBtn, 0);
+
   // Shown only while something in the terminal is selected — the same copy
   // the right-click menu's "Copy" already does, one click closer for a
   // selection made to be copied rather than acted on from a menu.
@@ -1201,6 +1225,7 @@ async function createPane({ tabId, kind, connId, cwd, graphic = false, explorerS
     }),
     reconnectBtn,
     teleportBtn,
+    latencyBtn,
     // The search sits on the right, over the terminal — next to the title it
     // reads as though it searches the file explorer below it.
     el('span', { class: 'spacer', style: 'flex:1' }),
@@ -2008,6 +2033,33 @@ export function watchTeleportInstall(connId, { every = 15000, forMs = 180000 } =
     setTimeout(tick, every);
   };
   setTimeout(tick, every);
+}
+
+/*
+ * Said once per connection, where it cannot be missed: the pane-header
+ * turtle (`latencyBtn` above) is easy to miss on a pane that is not the
+ * focused one. `payload.tshCommand` is already the exact command this
+ * connection's own node resolves to — see Connection._reportLatency in
+ * connections.js — so there is nothing to look up, only to copy.
+ */
+const tshFallbackOffered = new Set();
+export function offerTshFallback(connId, payload) {
+  if (tshFallbackOffered.has(connId) || !payload?.tshCommand) return;
+  tshFallbackOffered.add(connId);
+  const root = $('#toast-root');
+  if (!root) return;
+  const label = state.getConnection(connId)?.label || 'This session';
+  const node = el('div', { class: 'toast info latency-offer-toast' },
+    el('div', { text: `${label} is responding slowly through ServerLife.` }),
+    el('div', { style: 'font:11px var(--mono,monospace);opacity:.8;margin-top:4px', text: payload.tshCommand }),
+    el('div', { style: 'display:flex;gap:6px;margin-top:6px;justify-content:flex-end' },
+      el('button', { class: 'ghost-btn sm', text: 'Dismiss', onClick: () => node.remove() }),
+      el('button', {
+        class: 'primary-btn', style: 'padding:3px 10px', text: 'Copy tsh ssh command',
+        onClick: () => { window.api.clipboard.write(payload.tshCommand); toast('Copied: ' + payload.tshCommand); node.remove(); },
+      })));
+  root.append(node);
+  setTimeout(() => node.remove(), 20000);
 }
 
 export function sendToPane(pane, text) {

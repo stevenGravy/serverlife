@@ -1134,6 +1134,7 @@ function withHostPrefs(host, opts = {}) {
     const explicit = (store.settings.hostUsers || {})[hostPrefKey(host)];
     if (explicit) out.login = explicit;
   }
+  if (out.slowSshThresholdMs === undefined) out.slowSshThresholdMs = store.settings.slowSshThresholdMs;
   return out;
 }
 
@@ -3367,6 +3368,10 @@ function registerIpc() {
   handleWin('workspace:get', async (slot) => store.getWorkspace(slot));
   handleWin('workspace:clear', async (slot) => { store.clearWorkspace(slot); return true; });
 
+  /* --- AI assistant conversations open last time, restored the same opt-in way --- */
+  handleWin('ai:saveSessions', async (slot, list) => store.saveAiSessions(list, slot));
+  handleWin('ai:getSessions', async (slot) => store.getAiSessions(slot));
+
   /**
    * Layouts saved by *other* windows. The first window to start asks about all
    * of them, so the user answers "put my windows back" once rather than once
@@ -4366,6 +4371,7 @@ function wireEvents() {
   manager.on('conn:log', (id, payload) => send('conn:log', id, payload));
   manager.on('conn:info', (id, payload) => send('conn:info', id, payload));
   manager.on('conn:monitor', (id, payload) => send('conn:monitor', id, payload));
+  manager.on('conn:latency', (id, payload) => send('conn:latency', id, payload));
   // Waking from sleep is when the GPU's glyph caches are most often stale: every terminal repaints.
   powerMonitor.on('resume', () => send('app:resume'));
   powerMonitor.on('unlock-screen', () => send('app:resume'));

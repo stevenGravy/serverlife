@@ -12,7 +12,7 @@ import {
   openLocalShell, splitActivePane, movePane, duplicateActiveTab, requestClosePane, requestCloseTab,
   renderPanes, routeTermData, routeLocalTermData, routeTermExit, routeDeviceData,
   appendConnLog, markPrompting, updatePaneFocusRing, pickHostForSplit, focusPaneSearch,
-  renderPaneMacroButtons, focusActivePane,
+  renderPaneMacroButtons, focusActivePane, offerTshFallback,
 } from './sessions.js';
 import { openNewSessionDialog } from './profiles.js';
 import { openTeleportPanel, openLoginDialog } from './teleportpanel.js';
@@ -146,10 +146,14 @@ async function boot() {
     await offerTourOnFirstRun();
   } catch { /* the tour is never worth blocking startup for */ }
 
-  // The AI assistant chosen to open every time, beside whatever was restored.
-  // The first window only: a second one is somewhere to work, not a restart.
+  // The AI conversations open last time, then — if none were restored — the
+  // assistant chosen to open every time. The first window only: a second one
+  // is somewhere to work, not a restart.
   if (!adopt && (state.windowInfo?.slot || 'w1') === 'w1') {
-    import('./ai.js').then((m) => m.openAiAtStartup()).catch(() => {});
+    import('./ai.js').then(async (m) => {
+      const restored = await m.offerRestoreAiSessions().catch(() => false);
+      if (!restored) await m.openAiAtStartup();
+    }).catch(() => {});
   }
 
   // Keep the snapshot current as the layout changes.
@@ -244,6 +248,13 @@ function wireMainEvents() {
   window.api.conn.onInfo((connId, info) => {
     state.setConnection(connId, info);
     updateStatusBar();
+  });
+
+  window.api.conn.onLatency((connId, payload) => {
+    if (!state.latency) state.latency = new Map();
+    state.latency.set(connId, payload);
+    state.emit('latency', { connId, payload });
+    if (payload.bad) offerTshFallback(connId, payload);
   });
 
   // Transfers report their own completion: a queue that silently finishes is
@@ -927,6 +938,13 @@ async function openSettings() {
   const detectTeleportHint = el('div', { class: 'hint', style: 'margin:-4px 0 10px 22px',
     text: 'A badge on a connected, non-Teleport SSH host’s row when it already runs a Teleport agent. '
       + 'Off skips the probe entirely — nothing is checked or shown.' });
+  const slowSshSel = select([
+    { value: '0', label: 'Off — do not warn' },
+    { value: '2000', label: 'Taking more than 2 seconds to open' },
+    { value: '4000', label: 'Taking more than 4 seconds to open (default)' },
+    { value: '8000', label: 'Taking more than 8 seconds to open' },
+    { value: '15000', label: 'Taking more than 15 seconds to open' },
+  ], String(state.settings.slowSshThresholdMs ?? 4000));
   /*
    * The bell on a host being watched for disappearance.
    *
@@ -1575,6 +1593,10 @@ async function openSettings() {
         el('div', { style: 'border-top:1px solid var(--border-soft);margin:14px 0 12px' }),
         field('Cursor style', cursorStyleIn), shellTitleIn, serverIconIn, netIconIn, liveStatsIn, localStatsIn, onePerTabIn, quietIn, quietHint,
         detectTeleportIn, detectTeleportHint,
+        field('Warn when a Teleport session is proxied slowly', slowSshSel,
+          'A turtle on the pane and a one-time offer to copy a direct `tsh ssh` command, when opening a '
+          + 'session through ServerLife’s own proxying — or, once open, a round trip sampled every 30s — '
+          + 'takes longer than this.'),
         tabActIn, tabActNote,
         linkAskIn, linkAskNote,
         quitAskIn, quitAskNote,
@@ -1681,6 +1703,7 @@ async function openSettings() {
           statsOncePerTab: onePerTabIn.input.checked,
           quietRemote: quietIn.input.checked,
           detectTeleportOnSsh: detectTeleportIn.input.checked,
+          slowSshThresholdMs: parseInt(slowSshSel.value, 10),
           showTabActivity: tabActIn.input.checked,
           confirmLinkOpen: linkAskIn.input.checked,
           confirmQuitWithSessions: quitAskIn.input.checked,

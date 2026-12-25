@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { el, $ } from './util.js';
-import { modal, toast, status, contextMenu, field, textInput, prompt as askText } from './ui.js';
+import { modal, toast, status, contextMenu, field, textInput, prompt as askText, checkbox } from './ui.js';
 import { looksLikeQuestion, screenTail } from './aiwaiting.js';
 import { aiPlacement } from './sidebarplace.js';
 
@@ -428,6 +428,96 @@ export async function openAiAtStartup() {
   openAi(id, { fromStartup: true });
 }
 
+/*
+ * What was open, for the next launch's restore prompt — just a client id and
+ * a display name per session, since the real conversation lives in that
+ * client's own store (its `resume: 'last'`), not in ServerLife. A client with
+ * no resume support at all (Gemini CLI, say) has nothing meaningful to put
+ * back beyond "open a fresh one", so it is left out rather than offered.
+ */
+function captureAiSessions() {
+  return aiSessions
+    .filter((r) => r.client.resume?.last)
+    .map((r) => ({ clientId: r.client.id, name: r.pane.title }));
+}
+
+function saveAiSessionsNow() {
+  window.api.ai.saveSessions(captureAiSessions()).catch(() => {});
+}
+
+/**
+ * Offered once per launch, in the first window, right after the workspace
+ * restore prompt — the assistant conversations open last time, the same way
+ * `offerRestore()` (workspace.js) offers the terminal tabs that were open.
+ * Returns whether anything was (or will be) reopened, so startup can skip the
+ * single `aiStartup` assistant rather than open a second thing beside it.
+ */
+export async function offerRestoreAiSessions() {
+  let saved = [];
+  try { saved = await window.api.ai.getSessions(); } catch { return false; }
+  if (!saved?.length) return false;
+
+  const info = await aiClients();
+  const restorable = saved.filter((s) => info.clients.find((c) => c.id === s.clientId)?.available);
+  if (!restorable.length) return false;
+
+  const openOne = (s) => openAi(s.clientId, { resume: 'last', name: s.name, fromStartup: true });
+
+  if (state.settings.autoRestoreAi) {
+    for (const s of restorable) await openOne(s);
+    return true;
+  }
+
+  const always = checkbox('Always restore without asking', false);
+  const answer = await modal({
+    title: `Reopen ${restorable.length} AI conversation${restorable.length === 1 ? '' : 's'}?`,
+    render: (body, { close }) => {
+      const list = el('div', { class: 'picker-list', style: 'margin-bottom:12px' });
+      for (const s of restorable) {
+        const c = info.clients.find((x) => x.id === s.clientId);
+        const row = el('div', {
+          class: 'picker-item restorable', style: 'align-items:flex-start',
+          title: 'Click to reopen just this one',
+        },
+          el('div', { style: 'flex:1;min-width:0' },
+            el('div', { class: 'pname', text: s.name || c?.name || s.clientId }),
+            el('div', {
+              class: 'sub', style: 'font-family:var(--mono);font-size:10.5px;color:var(--muted)',
+              text: c?.name || s.clientId,
+            })));
+        let opened = false;
+        row.addEventListener('click', async () => {
+          if (opened) return;
+          opened = true;
+          row.classList.add('done');
+          close('one');
+          try { await openOne(s); } catch (e) { toast(e.message, 'error'); }
+        });
+        list.append(row);
+      }
+      body.append(list, always);
+      body.append(el('div', { class: 'hint' },
+        'Each one resumes its last conversation — the chat history itself lives in that assistant\u2019s own store, not in ServerLife.'));
+    },
+    buttons: [
+      { label: 'Not now', value: 'no' },
+      { label: 'Reopen all', class: 'primary-btn', value: 'yes' },
+    ],
+  });
+
+  if (answer === 'yes') {
+    if (always.input.checked) state.settings = await window.api.settings.set({ autoRestoreAi: true });
+    for (const s of restorable) await openOne(s);
+    return true;
+  }
+  if (answer === 'one') {
+    status('Reopening that one — the rest are still offered next launch', 7000);
+    return true;
+  }
+  // Keep the snapshot either way; the user may want it next launch.
+  return false;
+}
+
 /* ------------------------------------------------------------------ */
 /* The panel                                                           */
 /* ------------------------------------------------------------------ */
@@ -766,6 +856,7 @@ function closeSession(rec) {
     $('#titlebar-actions [data-action="toggle-ai"]')?.classList.toggle('ai-waiting', n > 0);
   }
   import('./sidebar.js').then((m) => m.renderSidebar()).catch(() => {});
+  saveAiSessionsNow();
 }
 
 /** A running assistant in the panel: the client's own CLI in a terminal. */
@@ -828,6 +919,7 @@ async function addSession(c, l, { prompt = '', send = true, name: given = '' } =
   selectSession(rec);
   await startLocalTerm(pane, l.cwd || undefined, { command: l.command, args: l.args, env: l.env });
   pane.view.fitNow();
+  saveAiSessionsNow();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1055,6 +1147,7 @@ async function renameSession(rec) {
   rec.nameNode.textContent = v;
   rec.chip.title = `${v} — ${rec.client.vendor}`;
   import('./sidebar.js').then((m) => m.renderSidebar()).catch(() => {});
+  saveAiSessionsNow();
 }
 
 /*

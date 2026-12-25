@@ -11,6 +11,24 @@ tagged `v<version>`.
 
 ---
 
+## [0.48.0] — 2026-12-25
+
+### Added
+
+- A Teleport session proxied through ServerLife's own mux (OpenSSH
+  `ControlMaster` over `tsh proxy ssh`) is now timed as it opens, and every
+  30 seconds after. Taking longer than the chosen threshold shows a 🐢 button
+  in the pane header and, the first time, a toast — both offer to copy the
+  exact `tsh ssh <target>` command instead. Settings →
+  **Warn when a Teleport session is proxied slowly** sets the threshold (2,
+  4, 8 or 15 seconds, default 4) or turns the check off.
+- On launch, the first window now offers to reopen the AI assistant
+  conversations that were open when the app last closed — each one resumed,
+  not started fresh. Reopen all, just one, or dismiss and answer again next
+  time; *Always restore without asking* skips the question from then on.
+
+---
+
 ## [0.47.0] — 2026-12-22
 
 ### Added

@@ -556,6 +556,8 @@ const DEFAULTS = {
      */
     controlSocket: false,
     autoRestoreWorkspace: false,
+    /** Mirrors autoRestoreWorkspace, for the AI assistant conversations that were open — see offerRestoreAiSessions() in ai.js. */
+    autoRestoreAi: false,
     explorersVisible: true,
     /*
      * Hosts and clusters that open their sessions with the file browser, or
@@ -651,6 +653,14 @@ const DEFAULTS = {
      * never against anything else.
      */
     detectTeleportOnSsh: true,
+    /**
+     * How long opening a Teleport session proxied through ServerLife's own
+     * mux (OpenSSH ControlMaster over `tsh proxy ssh`) may take — or, once
+     * open, how long a round-trip sampled every 30s may take — before it is
+     * flagged slow, with a recommendation to connect with a direct `tsh ssh`
+     * instead. In milliseconds; 0 turns the whole check off.
+     */
+    slowSshThresholdMs: 4000,
     /**
      * KubeLife: Kubernetes support. On by default, but genuinely optional —
      * this one flag is checked everywhere a kube tab, a kube host type, a
@@ -1033,6 +1043,25 @@ class Store extends EventEmitter {
     else this.data.workspaces = {};
     if (!slot || slot === 'w1') this.data.workspace = null;
     this.save();
+  }
+
+  /**
+   * Which AI assistant conversations were open, per window — just a client id
+   * and a display name each, since the conversation itself lives in that
+   * client's own store and is reached again with `resume: 'last'`. Kept
+   * alongside the workspace, for the same reason: restoring is an action with
+   * side effects (it relaunches the client), so it stays opt-in.
+   */
+  saveAiSessions(list, slot = 'w1') {
+    if (!this.data.aiSessions) this.data.aiSessions = {};
+    if (list && list.length) this.data.aiSessions[slot] = list;
+    else delete this.data.aiSessions[slot];
+    this.save();
+    return this.data.aiSessions[slot] || [];
+  }
+
+  getAiSessions(slot = 'w1') {
+    return (this.data.aiSessions && this.data.aiSessions[slot]) || [];
   }
 
   /* ---------------- named layouts ---------------- */

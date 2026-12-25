@@ -46,6 +46,18 @@ const PROMPT_RE = /(password:|passphrase for|passcode|verification code|otp|tap 
 const SUPPORTS_MUX = process.platform !== 'win32';
 
 /**
+ * How long opening (or an exec over) a mux-proxied Teleport session can take
+ * before ServerLife's own proxying (OpenSSH ControlMaster through `tsh proxy
+ * ssh`) is worth suspecting, and a direct `tsh ssh` worth recommending
+ * instead — the fallback used when a connection has no `slowSshThresholdMs`
+ * of its own (see `withHostPrefs` in main.js, which reads it from Settings).
+ */
+const DEFAULT_SLOW_LATENCY_MS = 4000;
+
+/** How often an already-open mux session gets a fresh latency sample. */
+const LATENCY_SAMPLE_INTERVAL_MS = 30000;
+
+/**
  * The master is held in the foreground by our own PTY rather than
  * daemonised. ControlPersist would background it inside the same PTY session,
  * where closing the PTY SIGHUPs it out of existence; owning the process
@@ -647,6 +659,7 @@ class Connection extends EventEmitter {
 
     this._connecting = (async () => {
       this._setState('connecting');
+      this._connectStartedAt = Date.now();
       this.error = null;
       /*
        * A fresh attempt, not another chapter of the last one. `this.log`
@@ -899,6 +912,14 @@ class Connection extends EventEmitter {
   async _afterConnect() {
     this._setState('connected');
     this._startHealthCheck();
+    this._startLatencyMonitor();
+    /*
+     * How long opening the session itself took, start to finish — the thing
+     * a person waiting for a prompt actually feels, as opposed to one
+     * command's own round trip. Reported before the identity probe below so
+     * a slow dial is never hidden behind a fast exec right after it.
+     */
+    this._reportLatency(Date.now() - (this._connectStartedAt || Date.now()));
     // Cheap identity probe over the mux; also warms the channel path.
     try {
       const out = await this.exec('echo "$HOME"; id -un; hostname');
@@ -908,6 +929,61 @@ class Connection extends EventEmitter {
       this.remoteHostname = host || null;
       this.emit('info', { homeDir: this.homeDir, user: this.remoteUser, hostname: this.remoteHostname });
     } catch { /* non-fatal */ }
+  }
+
+  /** The configured "too slow" threshold for this connection, in ms; 0 or unset turns the feature off. */
+  get _slowThresholdMs() {
+    const v = Number(this.spec.slowSshThresholdMs);
+    return Number.isFinite(v) ? v : DEFAULT_SLOW_LATENCY_MS;
+  }
+
+  /**
+   * Whether this connection has a direct `tsh ssh` to fall back to. Only a
+   * Teleport node proxied through our own mux has one — `tsh`/`beam`
+   * transport already is the direct route, and a plain ssh_config host has
+   * no tsh involved at all. The threshold is also the on/off switch: 0 (or
+   * negative) disables the whole feature for this connection.
+   */
+  get _hasTshFallback() {
+    return this.type === 'teleport' && this.transport === 'mux' && this._slowThresholdMs > 0;
+  }
+
+  /** Keep sampling round-trip time on an already-open mux, not just at connect. */
+  _startLatencyMonitor() {
+    clearInterval(this._latencyTimer);
+    if (!this._hasTshFallback || !this.spec.node?.proxy) return;
+    this._latencyTimer = setInterval(() => this._sampleLatency(), LATENCY_SAMPLE_INTERVAL_MS);
+    if (this._latencyTimer.unref) this._latencyTimer.unref();
+  }
+
+  /** A fresh round trip, timed, for sessions that opened fine but slowed down since. */
+  async _sampleLatency() {
+    if (this.state !== 'connected') return;
+    const started = Date.now();
+    try {
+      await this.exec('true');
+    } catch {
+      return; // a failed probe is the health check's job to notice, not this one's
+    }
+    this._reportLatency(Date.now() - started);
+  }
+
+  /**
+   * Compare one timing — the connect itself, or a later round trip — against
+   * the slow threshold and tell the UI only when the verdict changes, so a
+   * steadily slow (or steadily fine) session does not re-announce itself
+   * every 30 seconds.
+   */
+  _reportLatency(ms) {
+    if (!this._hasTshFallback) return;
+    const bad = ms > this._slowThresholdMs;
+    if (bad === this._latencyBad) return;
+    this._latencyBad = bad;
+    this.emit('latency', {
+      ms,
+      bad,
+      tshCommand: bad ? `${teleport.findTsh()} ${this.tshArgs().join(' ')}` : null,
+    });
   }
 
   /**
@@ -2078,6 +2154,7 @@ class Connection extends EventEmitter {
   }
 
   _teardownChildren() {
+    clearInterval(this._latencyTimer);
     this.stopMonitor();
     for (const [id] of this.terminals) this.closeTerminal(id);
     for (const [id] of this.execs) this.killExec(id);
@@ -2378,7 +2455,7 @@ class ConnectionManager extends EventEmitter {
   /** Track a connection and forward its events under the manager's names. */
   _register(conn) {
     this.connections.set(conn.id, conn);
-    for (const ev of ['state', 'log', 'info', 'transfers', 'xferdone', 'terminal-data', 'terminal-exit', 'forwards', 'serverinfo', 'logging', 'exec-data', 'exec-prompt', 'monitor']) {
+    for (const ev of ['state', 'log', 'info', 'transfers', 'xferdone', 'terminal-data', 'terminal-exit', 'forwards', 'serverinfo', 'logging', 'exec-data', 'exec-prompt', 'monitor', 'latency']) {
       conn.on(ev, (payload) => this.emit('conn:' + ev, conn.id, payload));
     }
     this.emit('changed');
