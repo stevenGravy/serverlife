@@ -6,6 +6,7 @@ import { clusterIcon, clusterColor, clusterMarkMenu } from './clustermarks.js';
 import { compileQuery } from './tags.js';
 import { groupKeyFor } from './folders.js';
 import { noteLoggedOut } from './watch.js';
+import { bareProxy } from './tshenv.js';
 
 /**
  * Teleport profiles and access requests.
@@ -1418,8 +1419,17 @@ export async function doLogout(p) {
 export async function removeCluster(profile) {
   const where = profile.cluster || profile.proxy;
   const saved = await window.api.teleport.savedLogins().catch(() => []);
-  const savedRecord = saved.find((t) => t.proxy === profile.proxy
-    && (t.home || '') === (profile.homeDir || profile.home || ''));
+  /*
+   * All of them, not just the first: a saved record written with the port
+   * (`cluster.example.com:443`) and one without (`cluster.example.com`, from
+   * an older save path that never normalised it) are the same cluster, but
+   * `find()` only ever caught one — leaving the other to repopulate the
+   * sidebar from `loadSavedClusters()` right after, so the cluster looked
+   * like it had not been removed at all.
+   */
+  const matchesThis = (t) => bareProxy(t.proxy) === bareProxy(profile.proxy)
+    && (t.home || '') === (profile.homeDir || profile.home || '');
+  const savedRecords = saved.filter(matchesThis);
   const live = !profile.expired;
 
   const ok = await confirm({
@@ -1427,7 +1437,7 @@ export async function removeCluster(profile) {
     message: `This removes ${where} from the sidebar.`,
     detail: [
       live ? 'Logs out, deleting the certificate.' : 'Deletes what tsh has left of the expired profile.',
-      savedRecord ? 'Also forgets the saved login kept for logging back in.' : null,
+      savedRecords.length ? 'Also forgets the saved login kept for logging back in.' : null,
       'Nothing on the cluster itself is touched, and logging in again recreates it here.',
     ].filter(Boolean).join('\n'),
     confirmLabel: 'Remove',
@@ -1445,7 +1455,7 @@ export async function removeCluster(profile) {
       const r = await window.api.teleport.removeProfile({ proxy: profile.proxy, home: profile.homeDir });
       if (!r?.ok) throw new Error(r?.error || 'Could not remove that profile');
     }
-    if (savedRecord) await window.api.teleport.deleteSavedLogin(savedRecord.id);
+    for (const rec of savedRecords) await window.api.teleport.deleteSavedLogin(rec.id);
 
     toast(`Removed ${where}`, 'success');
     await noteLoggedOut(groupKeyFor(profile)).catch(() => {});

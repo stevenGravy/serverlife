@@ -11,6 +11,19 @@ tagged `v<version>`.
 
 ---
 
+## [0.48.1] — 2026-12-26
+
+### Fixed
+
+- **Remove this cluster… could leave a cluster reappearing in the sidebar**
+  when it had two saved-login records for the same proxy — one written with
+  its port (`host:443`), one without. Only the matching one was forgotten;
+  the other kept resurrecting the row every refresh, and repeating the
+  removal never cleared it. It now forgets every saved record for that
+  cluster, however its proxy was written.
+
+---
+
 ## [0.48.0] — 2026-12-25
 
 ### Added
