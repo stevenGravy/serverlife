@@ -11,6 +11,37 @@ tagged `v<version>`.
 
 ---
 
+## [0.48.2] — 2026-12-28
+
+A login to a cluster this network can't reach now says so, and a logged-out
+cluster can check its own network path.
+
+### Added
+
+- **…** on a logged-out or expired cluster, after *Remove* (or *Unpin*):
+  **Check network…** runs DNS, a TCP connection to the proxy port, the TLS
+  handshake and `/webapi/ping` in order from this machine, with a one-line
+  verdict and *Copy report*. **/webapi/ping output…** shows the proxy's ping
+  JSON, and **Network and Certificate Tools…** opens the full tools with the
+  proxy filled in.
+
+### Fixed
+
+- A login to a proxy that doesn't answer used to wait 30 seconds and then
+  say only "tsh login failed — try running it in a terminal". It now says
+  *Your current network can't reach &lt;proxy&gt;*, with separate wording for a
+  timeout, a name with no DNS record, a refused connection and a missing
+  route. This applies to the sidebar's *tsh login*, the login before opening
+  a host, the login dialog and automatic login. It also no longer waits up
+  to 8 more seconds asking the unreachable proxy for its version.
+- The login dialog now shows the first line of tsh's own error when a login
+  fails. It had always read a field that doesn't exist, so it showed the
+  generic fallback every time.
+- Login error messages now stay on screen for 10 seconds, long enough to
+  read, instead of under 4.
+
+---
+
 ## [0.48.1] — 2026-12-26
 
 ### Fixed

@@ -538,6 +538,7 @@ export async function autoLoginSavedClusters() {
         home: t.home || undefined,
       });
       if (r.ok) { done++; window.api.teleport.markSavedLoginUsed(t.id).catch(() => {}); toastVersionNote(r, `${t.name}: `); }
+      else if (r.unreachable) toast(`${t.name}: ${r.unreachable}`, 'error', 10000);
       else if (!toastVersionNote(r, `${t.name}: login failed. `)) {
         toast(`${t.name}: automatic login failed — log in from the Teleport tab`, 'error', 7000);
       }
@@ -1335,7 +1336,7 @@ export async function doLogin(p) {
       ttl: saved?.ttl || undefined,
       mfaMode: saved?.mfaMode || undefined,
     });
-    if (!r.ok) throw new Error(versionNote(r)?.text || 'tsh login failed — try running it in a terminal');
+    if (!r.ok) throw new Error(r.unreachable || versionNote(r)?.text || 'tsh login failed — try running it in a terminal');
     toast('Logged in', 'success');
     toastVersionNote(r);
     deliberateLogouts.delete(logoutKey(p.proxy, p.homeDir));
@@ -1343,7 +1344,7 @@ export async function doLogin(p) {
     await refreshInventory();
     return true;
   } catch (e) {
-    toast(e.message, 'error');
+    toast(e.message, 'error', 10000);
     return false;
   } finally { status('', 0, 'login'); }
 }
@@ -1761,13 +1762,16 @@ export async function openLoginDialog(prefill = {}) {
   try {
     const r = await window.api.teleport.login(res);   // `res` carries its home
     if (!r.ok) {
-      throw new Error(versionNote(r)?.text || firstLine(r.output) || 'Login failed. Check the proxy address, or run the command in a terminal.');
+      // `run()` hands back stdout/stderr; there was never an `output` here,
+      // so tsh's own first line was never the one shown.
+      throw new Error(r.unreachable || versionNote(r)?.text || firstLine(r.stderr || r.stdout)
+        || 'Login failed. Check the proxy address, or run the command in a terminal.');
     }
     toast('Logged in to ' + res.proxy, 'success');
     toastVersionNote(r);
     const { refreshInventory } = await import('./sidebar.js');
     await refreshInventory();
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) { toast(e.message, 'error', 10000); }
   finally { status(''); }
 }
 

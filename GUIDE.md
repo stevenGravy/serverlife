@@ -1740,6 +1740,30 @@ cluster and can sit waiting on a proxy that is no longer answering, which is
 precisely the case this exists for. Nothing on the cluster is touched, and
 logging in again recreates the profile.
 
+**Is the cluster down, or is it this network?** The **…** button after
+*Remove* (after *Unpin* on a pinned saved cluster) answers that without
+logging in:
+
+- **Check network…** runs four checks in order from this machine: DNS for
+  the proxy's name, a TCP connection to its port (443 unless the profile
+  names another), the TLS handshake, then the proxy's `/webapi/ping`. Each
+  row says what it found, such as the addresses the name resolved to or "No
+  answer within 5 s". A line on top sums it up, for example *Your current
+  network can't reach example.teleport.sh:443*. A step is skipped once an
+  earlier one fails, so a dead port doesn't also make you wait for TLS and
+  the ping to time out. *Copy report* puts the result on the clipboard, and
+  the ping's JSON opens below when it answered.
+- **/webapi/ping output…** shows what the proxy returns on `/webapi/ping`
+  (cluster name, version, edition, auth settings, listeners) as raw JSON.
+  It needs no login, so it works on any cluster you can reach.
+- **Network and Certificate Tools…** opens the full tools with the proxy
+  already filled in.
+
+A name that resolves but a port that doesn't answer usually means the
+cluster's host is down or a firewall is dropping the traffic. When other
+sites load fine, the problem is the cluster's end or the path to it, not
+your connection.
+
 **What an expired group still lists** is a setting: *Settings → When a cluster
 logs out or expires, show*. **Only watched hosts** (the default) draws just the
 machines you marked to be told about. **The last known hosts, for a while**
@@ -1768,6 +1792,15 @@ editing a kept cluster — correcting a proxy address, switching the connector,
 pinning a tsh home — is not the same act as logging in, and before that the
 only way to keep a change was to run a login you may not have wanted to run
 right then.
+
+**A proxy that can't be reached says so.** When tsh can't get an answer from
+the proxy at all, the login fails with *Your current network can't reach
+example.teleport.sh: it isn't answering…* rather than a general "login failed".
+A name with no DNS record, a refused connection and a missing route each get
+their own wording. Running the command in a terminal won't help in that case;
+the **…** button on the cluster (above) shows which part fails. tsh waits about
+30 seconds for the proxy before giving up, so the message takes that long to
+appear.
 
 **A login that names a user opens a terminal.** `tsh login --user=…` is heading
 for a password, an OTP or a hardware key, and a prompt in a spawned process with

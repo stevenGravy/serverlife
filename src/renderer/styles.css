@@ -826,6 +826,22 @@ input, textarea, select { font-family: inherit; font-size: inherit; color: inher
 }
 .nt-rows { display: flex; flex-direction: column; gap: 2px; }
 .nt-mono { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+/* A cluster's own network check (clusternet.js): one row per step, in order. */
+.cn-verdict { font-size: 13px; margin-bottom: 10px; color: var(--text-dim); }
+.cn-verdict.ok { color: var(--green); }
+.cn-verdict.fail { color: var(--red); }
+.cn-steps { display: grid; grid-template-columns: 16px 96px minmax(0, 1fr); gap: 5px 8px; font-size: 12px; }
+.cn-step { display: contents; }
+.cn-icon { text-align: center; font-weight: 600; color: var(--muted); }
+.cn-label { color: var(--muted); }
+.cn-detail { font-family: var(--mono); font-size: 11.5px; word-break: break-word; color: var(--text-dim); }
+.cn-step.ok .cn-icon { color: var(--green); }
+.cn-step.fail .cn-icon, .cn-step.fail .cn-detail { color: var(--red); }
+.cn-step.skip .cn-detail { color: var(--muted); }
+.cn-ping { margin-top: 12px; }
+.cn-ping summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.cn-ping pre, .cn-ping-out { max-height: 46vh; overflow: auto; }
+.cn-ping-out.fail { color: var(--red); }
 .nt-kv { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 4px 14px; font-size: 12px; }
 .nt-k { color: var(--muted); }
 .nt-v { font-family: var(--mono); font-size: 11.5px; word-break: break-word; }

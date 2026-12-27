@@ -5571,6 +5571,8 @@ function renderHostsTab() {
                 const r = await window.api.teleport.login(opts);
                 status('');
                 if (r.ok) { toast('Logged in', 'success'); refreshInventory(); }
+                // An unreachable proxy is not something a terminal fixes.
+                else if (r.unreachable) toast(r.unreachable, 'error', 10000);
                 else toast('Login failed — copy the command and run it in a terminal', 'error');
                 return undefined;
               },
@@ -5610,6 +5612,21 @@ function renderHostsTab() {
               text: 'Remove',
               title: 'Delete this profile from the tsh home, so it stops being listed',
               onClick: () => removeExpiredProfile(p),
+            }),
+            /*
+             * Whether this network can reach the cluster at all. A login that
+             * fails on an unreachable proxy says so; this is how to see which
+             * part fails (DNS, the port, TLS, Teleport) and what the proxy's
+             * /webapi/ping says, without logging in.
+             */
+            el('button', {
+              class: 'ghost-btn sm',
+              text: '\u2026',
+              title: 'Check the network to this cluster, or see its /webapi/ping output',
+              onClick: async (e) => {
+                const btn = e.currentTarget;   // gone once the import has been awaited
+                (await import('./clusternet.js')).openClusterNetMenu(btn, p);
+              },
             }))),
       ], el('span', { class: 'gtags' },
         homeTag(p),

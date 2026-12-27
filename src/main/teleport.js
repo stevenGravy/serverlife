@@ -2049,9 +2049,49 @@ function loginArgs({ proxy, cluster, user, authConnector, ttl, mfaMode, extraArg
   return args;
 }
 
+/**
+ * Why a proxy could not be reached, said plainly, or null if tsh failed for
+ * some other reason.
+ *
+ * The first thing `tsh login` does is `GET /webapi/ping`. When the proxy is
+ * down, that request fails with a raw Go transport error after half a minute,
+ * e.g. `Get "https://proxy.example.com:443/webapi/ping": context deadline
+ * exceeded (Client.Timeout exceeded while awaiting headers)`. Callers had no
+ * way to tell that apart from a bad password, so it came out as "login
+ * failed — try it in a terminal", and a terminal fails the same way.
+ *
+ * A bare "context deadline exceeded" doesn't count. tsh also prints it when
+ * nobody taps a security key in time, and that proxy was reachable. Only
+ * transport-level failures do: a dial, a DNS lookup, an HTTP client timeout.
+ * The error forms below are the ones tsh 18 prints for a timed-out,
+ * unresolvable and refusing proxy.
+ */
+function unreachableReason(text, proxy) {
+  const t = plain(text);
+  if (!t) return null;
+  const where = proxyAddress(proxy)
+    || (/https?:\/\/([^/":\s]+)/i.exec(t) || [])[1]
+    || 'the proxy';
+  if (/no such host|server misbehaving/i.test(t)) {
+    return `Your current network can't find ${where}: there's no DNS record for it here. Check the proxy address, or connect your VPN if it's an internal name.`;
+  }
+  if (/connect: connection refused/i.test(t)) {
+    return `Your current network can't reach ${where}: the connection was refused, so nothing is accepting connections on that port. The cluster may be down.`;
+  }
+  if (/no route to host|network is unreachable|host is down/i.test(t)) {
+    return `Your current network can't reach ${where}: there's no route to it. Check your connection or VPN.`;
+  }
+  if (/Client\.Timeout exceeded|i\/o timeout|TLS handshake timeout/i.test(t)
+      || (/deadline exceeded|timed out/i.test(t) && /dial tcp|(Get|Post) "https?:\/\//i.test(t))) {
+    return `Your current network can't reach ${where}: it isn't answering. The cluster may be down, or this network may be blocking it.`;
+  }
+  return null;
+}
+
 async function login(opts = {}) {
   // SSO opens a browser and waits for the callback, so allow a long timeout.
   const r = await run(loginArgs(opts), { timeout: 300000, home: opts.home });
+  const unreachable = r.ok ? null : unreachableReason(`${r.stderr}\n${r.stdout}`, opts.proxy);
   /*
    * tsh's version warning goes to the terminal and nowhere else, and a
    * login run here has no terminal — so it was being discarded along with
@@ -2059,10 +2099,16 @@ async function login(opts = {}) {
    * client the cluster does not support. Both the warning and the verdict
    * travel with the result; on a failed login the verdict is the likeliest
    * explanation the caller has.
+   *
+   * Except when the proxy is unreachable: it can't report its version
+   * either, and asking anyway adds up to 8 seconds to a failure that
+   * already took 30.
    */
   const versionWarning = parseVersionWarning(`${r.stdout}\n${r.stderr}`);
-  const compat = await compatFor({ proxy: opts.proxy, home: opts.home, refresh: true }).catch(() => null);
-  return { ...r, versionWarning, compat };
+  const compat = unreachable
+    ? null
+    : await compatFor({ proxy: opts.proxy, home: opts.home, refresh: true }).catch(() => null);
+  return { ...r, versionWarning, compat, unreachable };
 }
 
 /**
@@ -2364,7 +2410,7 @@ module.exports = {
   setTshPath, tshStatus, chosenTsh, parseEnvText, setEnvSettings, envFor, envForShells, proxyInArgs, bareProxy,
   DEFAULT_HOME,
   teleportSshTarget, markAmbiguous, roleChoicesFrom, probeRequest, readProbe, rolesForResources,
-  parseRequestableRoles, login, loginArgs, loginCommand, logout, run, proxyAddress,
+  parseRequestableRoles, login, loginArgs, loginCommand, logout, run, proxyAddress, unreachableReason,
   listRequests, showRequest, assumeRequest, dropRequest, createRequest, switchProfile,
   searchRequestable, searchRequestableRoles, REQUEST_KINDS, createRequestArgs, inventoryNodeIds, inventoryKubeIds, kubeInventoryId,
   listRecordings, listActiveSessions, playArgs, latencyArgs, webSessionUrl, webClusterUrl, playText, searchRecordings,
