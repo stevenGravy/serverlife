@@ -11,6 +11,49 @@ tagged `v<version>`.
 
 ---
 
+## [0.49.0] — 2027-01-02
+
+ServerLife now says plainly when there is no tsh, at launch and at every
+login, and the Add dialog says it is for SSH servers, with a way across to
+adding a Teleport cluster.
+
+### Added
+
+- **tsh not found** dialog at launch when there is no tsh on this machine
+  (or nothing at the path set in Settings). It says where it looked, offers
+  **Get Teleport…** and **Locate tsh…**, and notes that SSH hosts still work.
+  *Don't warn me at startup* turns it off for SSH-only machines. It appears
+  in the first window only.
+- Every login now checks for tsh before running anything: the login dialog,
+  the sidebar's *tsh login*, the login before opening a host, re-login and
+  logins that open in a terminal tab. With no tsh, a **tsh is not available**
+  dialog explains why the login can't run, with **Check again**, **Locate
+  tsh…** and **Get Teleport…**. The login dialog stays open behind it, so
+  nothing typed is lost.
+- The login dialog shows a red **tsh was not found on this machine** banner
+  at the top when tsh is missing. *Save without logging in* and *Copy login
+  cmd* still work.
+- **Add a Teleport cluster…** button at the top of the Add dialog. It opens
+  the cluster login dialog, titled *Add a Teleport cluster*.
+
+### Changed
+
+- The Add dialog is now titled **Add an SSH server**, and its button reads
+  *Add SSH server*. The menu item is *Session → Add an SSH Server…* (⌘⇧N), and
+  the command palette entry and the sidebar tooltip match.
+- Automatic login at startup skips every saved cluster with a single toast
+  when tsh is missing, instead of failing each one separately.
+
+### Fixed
+
+- A login with no tsh used to fail with "Login failed. Check the proxy
+  address" or "tsh login failed — try running it in a terminal", neither of
+  which was the problem. It now says *tsh was not found on this machine
+  (looked for …)*, and no longer asks the proxy for its version after a login
+  that never ran.
+
+---
+
 ## [0.48.2] — 2026-12-28
 
 A login to a cluster this network can't reach now says so, and a logged-out

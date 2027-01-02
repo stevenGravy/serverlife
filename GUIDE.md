@@ -1010,10 +1010,16 @@ folders as everything else.
 
 ## Adding servers
 
-`⌘⇧N`, or **+ Add** in the sidebar footer, defines a server that is not in your
+`⌘⇧N`, or **+ Add** in the sidebar footer, opens **Add an SSH server**, which
+defines a server that is not in your
 config yet — hostname, user, port, key, jump host and any extra `ssh` options —
 with a **Test connection** button that dials it once and reports what answered
 before you commit.
+
+A Teleport cluster is not added this way: its servers are listed from the
+cluster once you log in, not one at a time. **Add a Teleport cluster…**, at the
+top of the dialog, switches to the cluster login dialog instead (the same one
+as **+ Connect Teleport** beside **+ Add**).
 
 Two destinations, and the dialog is explicit about the difference:
 
@@ -1057,7 +1063,7 @@ ServerLife added:
   `<file>.serverlife-backup` first — over the previous one, so it is always the
   state before the most recent edit. On a `Host` line that names several hosts,
   only that one name is taken off and the block stays for the others.
-- **New host in this config…** opens *Add a server* writing to the file that
+- **New host in this config…** opens *Add an SSH server* writing to the file that
   host came from, so a host belonging in an extra config file lands there
   rather than in `~/.ssh/config`.
 - **Edit its ssh config…** opens the file here, colour-coded — `Host` and
@@ -1679,6 +1685,23 @@ A tsh the app finds for itself keeps the managed updates.
 **At launch, ServerLife says when either is in force** — *Using a custom tsh
 (Settings): … — v18.11.9*, and the Teleport homes being read — and, when the
 picked tsh will not run at all, says that instead of leaving the list empty.
+
+**No tsh at all.** When there is no tsh on the machine, or nothing at the path
+set in *Path to tsh*, the first window opens a **tsh not found** dialog at
+launch: where it looked, *Get Teleport…* (the Teleport download page) and
+*Locate tsh…*. Hosts from `~/.ssh/config` and servers saved in ServerLife
+still connect; only Teleport needs tsh. *Don't warn me at startup* turns the
+dialog off for a machine that is only used for SSH.
+
+Every login checks again before it runs anything — the login dialog, the
+sidebar's *tsh login*, the login before opening a host on an expired cluster,
+and a login that opens in a terminal tab. With no tsh, **tsh is not
+available** says so instead of a login failure that blamed the proxy
+address, with *Check again* for a tsh installed meanwhile. The login dialog
+itself shows a red **tsh was not found on this machine** banner at the top
+and stays open behind the warning, so nothing typed is lost; *Save without
+logging in* and *Copy login cmd* still work without tsh. Saved clusters set
+to log in at launch are skipped, with one message naming them.
 
 **Environment for tsh.** Variables to run tsh with — *Environment for tsh* in
 *Locate tsh / ssh…* for every cluster, and *tsh environment for this
@@ -3666,7 +3689,7 @@ each kind saying which tool takes it from there.
 | `⌘⇧F` | Show/hide local files in this pane |
 | `⌘⇧P` | Explorer beside / above the terminal |
 | `⌘⇧S` / `⌘⇧O` | Save layout as / load layout |
-| `⌘⇧N` | Add a server |
+| `⌘⇧N` | Add an SSH server |
 | `⌘F` | Search this pane's scrollback |
 | `⌘⇧B` | Toggle broadcast typing |
 | `⌘B` | Show/hide the hosts list |

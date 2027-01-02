@@ -215,7 +215,8 @@ run it with `--appimage-extract-and-run`.
 - **`tsh`** — only if you use Teleport. ServerLife looks in the usual places:
   `/usr/local/bin`, Homebrew and Teleport Connect on macOS; on Windows,
   Teleport Connect's own directory, `C:\Program Files\Teleport`, chocolatey and
-  scoop. Anywhere else, point at it with Settings → *Locate tsh / ssh…*.
+  scoop. Anywhere else, point at it with Settings → *Locate tsh / ssh…*. When
+  none is found, ServerLife says so at launch and again before any login.
 - **`kubectl`** — only for Kubernetes. Without one, Teleport-reached clusters
   go through the `kubectl` built into `tsh` (`tsh kubectl`) instead.
 - **`helm`** — only for the Helm view and the Teleport agent installer. Found

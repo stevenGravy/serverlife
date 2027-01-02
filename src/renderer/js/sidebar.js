@@ -5567,10 +5567,13 @@ function renderHostsTab() {
                     && (!opts.authConnector || opts.authConnector === 'local' || opts.authConnector === 'passwordless')) {
                   return tp.runLoginInShell(opts);
                 }
+                const { requireTsh } = await import('./tshcheck.js');
+                if (!(await requireTsh(`log in to ${p.cluster || p.proxy}`))) return undefined;
                 status('Running tsh login…', 0);
                 const r = await window.api.teleport.login(opts);
                 status('');
                 if (r.ok) { toast('Logged in', 'success'); refreshInventory(); }
+                else if (r.tshMissing) toast(r.tshMissing, 'error', 10000);
                 // An unreachable proxy is not something a terminal fixes.
                 else if (r.unreachable) toast(r.unreachable, 'error', 10000);
                 else toast('Login failed — copy the command and run it in a terminal', 'error');
@@ -5841,7 +5844,7 @@ function renderHostsTab() {
           }),
           filterText ? null : el('button', {
             class: 'ghost-btn', style: 'margin-top:9px',
-            text: root.primary ? 'Add a server…' : 'Manage config files…',
+            text: root.primary ? 'Add an SSH server…' : 'Manage config files…',
             onClick: () => (root.primary ? openAddServerDialog() : openSshConfigDialog()),
           }))];
     panel.append(group(root.label, mine.length, key, rows.filter(Boolean),

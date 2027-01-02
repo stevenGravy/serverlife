@@ -518,6 +518,19 @@ export async function autoLoginSavedClusters() {
   });
   if (!needed.length) return;
 
+  /*
+   * No tsh: every one of these would fail the same way, and asking about it
+   * once per cluster at launch would be a stack of identical dialogs. The
+   * launch warning has already said why; this says what it cost.
+   */
+  const { tshInfo } = await import('./tshcheck.js');
+  const tsh = await tshInfo();
+  if (tsh && tsh.found === false) {
+    toast(`Skipped logging in to ${needed.map((t) => t.name).join(', ')} at startup: tsh was not found on this machine.`,
+      'error', 12000);
+    return;
+  }
+
   let done = 0;
   for (const t of needed) {
     status(`Logging in to ${t.name}…`, 0, 'login');
@@ -538,6 +551,7 @@ export async function autoLoginSavedClusters() {
         home: t.home || undefined,
       });
       if (r.ok) { done++; window.api.teleport.markSavedLoginUsed(t.id).catch(() => {}); toastVersionNote(r, `${t.name}: `); }
+      else if (r.tshMissing) toast(`${t.name}: ${r.tshMissing}`, 'error', 10000);
       else if (r.unreachable) toast(`${t.name}: ${r.unreachable}`, 'error', 10000);
       else if (!toastVersionNote(r, `${t.name}: login failed. `)) {
         toast(`${t.name}: automatic login failed — log in from the Teleport tab`, 'error', 7000);
@@ -608,6 +622,9 @@ export async function loginFromSaved(t) {
  * login here is waited out the same way the headless one already is.
  */
 export async function runLoginInShell(v, { title } = {}) {
+  // A tab that opens only to print "tsh: command not found" is no acknowledgement.
+  const { requireTsh } = await import('./tshcheck.js');
+  if (!(await requireTsh(`log in to ${v.cluster || v.proxy}`))) return false;
   try {
     const { command, args, teleportHome } = await window.api.teleport.loginArgs({
       proxy: v.proxy,
@@ -1286,6 +1303,9 @@ async function doSwitch(p) {
  * whether it worked, which a caller with a session to retry needs to know.
  */
 export async function doLogin(p) {
+  // No tsh, no login — said before anything is run, not as a vague failure after.
+  const { requireTsh } = await import('./tshcheck.js');
+  if (!(await requireTsh(`log in to ${p.cluster || p.proxy}`))) return false;
   /*
    * An expired profile knows the proxy and the username on the certificate
    * that has just lapsed; it does not know how that certificate was obtained.
@@ -1336,7 +1356,7 @@ export async function doLogin(p) {
       ttl: saved?.ttl || undefined,
       mfaMode: saved?.mfaMode || undefined,
     });
-    if (!r.ok) throw new Error(r.unreachable || versionNote(r)?.text || 'tsh login failed — try running it in a terminal');
+    if (!r.ok) throw new Error(r.tshMissing || r.unreachable || versionNote(r)?.text || 'tsh login failed — try running it in a terminal');
     toast('Logged in', 'success');
     toastVersionNote(r);
     deliberateLogouts.delete(logoutKey(p.proxy, p.homeDir));
@@ -1670,14 +1690,19 @@ export async function openLoginDialog(prefill = {}) {
     };
   };
 
+  // No tsh: said at the top, before anything is typed, rather than after Login.
+  const { tshInfo, tshMissingBanner, requireTsh } = await import('./tshcheck.js');
+  const missingBanner = tshMissingBanner(await tshInfo(), { onFound: () => fillMethods() });
+
   const res = await modal({
-    title: 'tsh login',
+    title: prefill.title || 'tsh login',
     subtitle: 'Opens your browser for SSO when the connector requires it',
     width: 'min(620px, 94vw)',
     render: (body) => {
       // Anything conditional is filtered out first: append() stringifies a null
       // into the text "null", where el() would have dropped it.
       body.append(...[
+        missingBanner,
         field('Proxy address', proxyIn, 'Host and port of the Teleport proxy'),
         field('How to log in', methodSel, 'Read from the proxy'),
         methodNote,
@@ -1737,9 +1762,12 @@ export async function openLoginDialog(prefill = {}) {
       },
       {
         label: 'Login', class: 'primary-btn',
-        onClick: ({ close }) => {
+        onClick: async ({ close }) => {
           if (!proxyAddress(proxyIn.value)) return toast('Proxy address is required', 'error');
+          // The dialog stays open when there is no tsh, so nothing typed is lost.
+          if (!(await requireTsh(`log in to ${proxyAddress(proxyIn.value)}`))) return undefined;
           close(collectLogin());
+          return undefined;
         },
       },
     ],
@@ -1764,7 +1792,7 @@ export async function openLoginDialog(prefill = {}) {
     if (!r.ok) {
       // `run()` hands back stdout/stderr; there was never an `output` here,
       // so tsh's own first line was never the one shown.
-      throw new Error(r.unreachable || versionNote(r)?.text || firstLine(r.stderr || r.stdout)
+      throw new Error(r.tshMissing || r.unreachable || versionNote(r)?.text || firstLine(r.stderr || r.stdout)
         || 'Login failed. Check the proxy address, or run the command in a terminal.');
     }
     toast('Logged in to ' + res.proxy, 'success');

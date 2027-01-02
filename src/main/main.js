@@ -404,7 +404,7 @@ function buildMenu() {
         // Between the two: New Session picks from what you have, Add a Server
         // defines something to keep, and this dials an address once.
         { label: 'Quick Connect…', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendFocused('menu', 'quick-connect') },
-        { label: 'Add a Server…', accelerator: 'CmdOrCtrl+Shift+N', click: () => sendFocused('menu', 'add-server') },
+        { label: 'Add an SSH Server…', accelerator: 'CmdOrCtrl+Shift+N', click: () => sendFocused('menu', 'add-server') },
         { label: 'New Local Shell', accelerator: 'CmdOrCtrl+T', click: () => sendFocused('menu', 'new-local') },
         { label: 'Show/Hide Local Files', accelerator: 'CmdOrCtrl+Shift+F', click: () => sendFocused('menu', 'local-files') },
         { label: 'Duplicate Tab', accelerator: 'CmdOrCtrl+D', click: () => sendFocused('menu', 'duplicate-tab') },

@@ -54,11 +54,28 @@ export async function openAddServerDialog(initial = {}) {
   destSel.addEventListener('change', syncNote);
   syncNote();
 
+  /*
+   * A Teleport cluster is the other thing people come to "Add" for, and this
+   * dialog has nowhere to put a proxy — its servers are listed from the
+   * cluster, not added one at a time. So the way there is at the top, before
+   * a hostname has been typed into the wrong form. Not when opened from a
+   * config file's menu: that is a host in that file, nothing else.
+   */
+  let toCluster = false;
+  const clusterRow = cfgFile ? null : el('div', {
+    style: 'display:flex;align-items:center;gap:10px;padding:8px 10px;margin-bottom:12px;'
+      + 'border:1px solid var(--border-soft);border-radius:var(--radius);font-size:12px',
+  },
+  el('div', { style: 'flex:1;opacity:.85', text: 'Adding a Teleport cluster instead? Its servers are listed from the cluster once you log in.' }),
+  el('button', { class: 'ghost-btn sm', text: 'Add a Teleport cluster…' }));
+
   const res = await modal({
-    title: cfgFile ? `New host in ${cfgLabel}` : 'Add a server',
+    title: cfgFile ? `New SSH host in ${cfgLabel}` : 'Add an SSH server',
     width: 'min(660px, 94vw)',
-    render: (body) => {
+    render: (body, { close }) => {
+      clusterRow?.querySelector('button').addEventListener('click', () => { toCluster = true; close(null); });
       body.append(
+        clusterRow,
         el('div', { class: 'field-row' },
           field('Name / alias', nameIn, 'How you will refer to it'),
           field('Hostname or IP', hostIn)),
@@ -84,7 +101,7 @@ export async function openAddServerDialog(initial = {}) {
         },
       },
       {
-        label: 'Add server', class: 'primary-btn',
+        label: 'Add SSH server', class: 'primary-btn',
         onClick: ({ close }) => {
           const h = collect();
           if (h) close(h);
@@ -112,6 +129,11 @@ export async function openAddServerDialog(initial = {}) {
     };
   }
 
+  if (toCluster) {
+    const { openLoginDialog } = await import('./teleportpanel.js');
+    await openLoginDialog({ title: 'Add a Teleport cluster' });
+    return null;
+  }
   if (!res) return null;
 
   try {

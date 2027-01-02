@@ -2088,9 +2088,26 @@ function unreachableReason(text, proxy) {
   return null;
 }
 
+/**
+ * A failed run that never started because there is no tsh to start.
+ *
+ * execFile reports that as ENOENT with nothing on stderr, and every caller's
+ * fallback — "check the proxy address", "try a terminal" — then sent people
+ * to fix something that was fine. Said as what it is instead, as a string
+ * the same way `unreachable` is.
+ */
+function tshMissingReason(r) {
+  if (r.ok || r.err?.code !== 'ENOENT') return null;
+  return `tsh was not found on this machine (looked for ${findTsh()}), so the login could not run. `
+    + 'Install Teleport, or point ServerLife at tsh in Settings → Locate tsh.';
+}
+
 async function login(opts = {}) {
   // SSO opens a browser and waits for the callback, so allow a long timeout.
   const r = await run(loginArgs(opts), { timeout: 300000, home: opts.home });
+  const tshMissing = tshMissingReason(r);
+  // Nothing ran, so there is no version to compare and no proxy that failed to answer.
+  if (tshMissing) return { ...r, stderr: tshMissing, tshMissing, versionWarning: null, compat: null, unreachable: null };
   const unreachable = r.ok ? null : unreachableReason(`${r.stderr}\n${r.stdout}`, opts.proxy);
   /*
    * tsh's version warning goes to the terminal and nowhere else, and a

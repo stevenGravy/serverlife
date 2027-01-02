@@ -139,6 +139,17 @@ async function boot() {
     await offerRestore();
   }
 
+  /*
+   * No tsh means no Teleport at all — worth a dialog at launch, not just the
+   * badge in the sidebar's corner. After the restore offer, so the two are
+   * never on screen at once; before the tour, which would point at clusters
+   * that cannot be listed.
+   */
+  try {
+    const { warnIfTshMissing } = await import('./tshcheck.js');
+    if (!adopt) await warnIfTshMissing();
+  } catch { /* a warning is never worth blocking startup for */ }
+
   // After the restore offer, so a first run cannot be asked two questions at
   // once, and so a window that restored a layout is not treated as a first run.
   try {
@@ -739,6 +750,8 @@ function remindCustomTeleport() {
   if (info.tshChosen) {
     if (info.tshVersion) {
       lines.push(`Using a custom tsh (${where}): ${info.tshChosen} — v${info.tshVersion}.`);
+    } else if (info.tshFound === false && !state.settings.tshMissingNoticeOff) {
+      // Nothing at that path at all: the launch dialog (tshcheck.js) says so, and says where it looked.
     } else {
       kind = 'error';
       lines.push(`The custom tsh (${where}) at ${info.tshChosen} did not run — nothing can be read through it. `
